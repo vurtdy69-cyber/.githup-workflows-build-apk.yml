@@ -12,7 +12,6 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -41,7 +40,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
@@ -264,5 +262,4 @@ fun MainAppScreen(
     ) { permissions ->
         val granted = permissions.values.all { it }
         if (granted) {
-            isScanning = tru
-
+            isScanni

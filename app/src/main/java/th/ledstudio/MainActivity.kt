@@ -108,11 +108,37 @@ data class CharacteristicRow(val service: String, val uuid: String, val properti
             Text("ตัวอย่างข้อความ", style = MaterialTheme.typography.titleMedium); Text(message, style = MaterialTheme.typography.headlineSmall)
             Text("ตัวอย่างบนโทรศัพท์ ยังไม่ได้ส่งไปยังป้าย")
         } }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("ข้อความ", "วาดภาพ", "รูปภาพ").forEach { FilterChip(selected = tab == it, {onClick={ tab = it }, label = { Text(it) }) } }
-        when (tab) {
-            "ข้อความ" -> { OutlinedTextField(message, { message = it }, label = { Text("ข้อความภาษาไทย / English") }, modifier = Modifier.fillMaxWidth()); Text("ความเร็ว ${speed.toInt()}%"); Slider(value=speed,onValueChange= { speed = it }, valueRange = 0f..100f); Text("สัญลักษณ์: ❤️ ⭐ 😊 ★ ♥") }
-            "วาดภาพ" -> Text("พื้นที่วาดภาพ 96×16 จะพัฒนาในขั้นถัดไป")
-            else -> Text("นำเข้ารูปถ่ายและแปลงเป็นพิกเซล 96×16 จะพัฒนาในขั้นถัดไป")
+     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    listOf("ข้อความ", "วาดภาพ", "รูปภาพ").forEach { tabName ->
+        FilterChip(
+            selected = tab == tabName,
+            onClick = { tab = tabName },
+            label = { Text(tabName) }
+        )
+    }
+}
+
+when (tab) {
+    "ข้อความ" -> {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = message,
+                onValueChange = { message = it },
+                label = { Text("ข้อความภาษาไทย / English") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text("ความเร็ว ${speed.toInt()}%")
+            Slider(
+                value = speed,
+                onValueChange = { speed = it },
+                valueRange = 0f..100f
+            )
+        }
+    }
+    "วาดภาพ" -> Text("พื้นที่วาดภาพ 96x16 จะพัฒนาในขั้นถัดไป")
+    else -> Text("นำเข้ารูปถ่ายและแปลงเป็นพิกเซล 96x16 จะพัฒนาในขั้นถัดไป")
+}
+        
         }
         Button(onScan, Modifier.fillMaxWidth()) { Text("ค้นหาอุปกรณ์ Bluetooth") }
         Text(status, style = MaterialTheme.typography.bodyMedium)
@@ -120,15 +146,16 @@ data class CharacteristicRow(val service: String, val uuid: String, val properti
         Text("อุปกรณ์ที่พบ", style = MaterialTheme.typography.titleMedium)
     LazyColumn(Modifier.weight(1f)) {
     items(devices, key = { it.address }) { d ->
-        Card(
-            Modifier.fillMaxWidth().padding(vertical = 3.dp),
-            onClick = { onSelect(d.device) }
-        ) {
-            Column(Modifier.padding(10.dp)) {
-                Text(d.name)
-                Text(d.address, style = MaterialTheme.typography.bodySmall)
-            }
-        }
+     Card(
+    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+    onClick = { onSelect(d.device) }
+) {
+    Column(Modifier.padding(10.dp)) {
+        Text(d.name)
+        Text(d.address, style = MaterialTheme.typography.bodySmall)
+    }
+}  
+        
     }
     if (chars.isNotEmpty()) {
         item(key = "ble_header") {

@@ -139,12 +139,12 @@ when (tab) {
     else -> Text("นำเข้ารูปถ่ายและแปลงเป็นพิกเซล 96x16 จะพัฒนาในขั้นถัดไป")
 }
         
-        }
+        
         Button(onScan, Modifier.fillMaxWidth()) { Text("ค้นหาอุปกรณ์ Bluetooth") }
         Text(status, style = MaterialTheme.typography.bodyMedium)
         if (connected.isNotBlank()) { Text("เชื่อมต่อ: $connected"); OutlinedButton(onDisconnect) { Text("ยกเลิกการเชื่อมต่อ") } }
         Text("อุปกรณ์ที่พบ", style = MaterialTheme.typography.titleMedium)
-    LazyColumn(Modifier.weight(1f)) {
+    LazyColumn(modifier = Modifier.weight(1f)) {
     items(devices, key = { it.address }) { d ->
      Card(
     modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
@@ -170,8 +170,11 @@ when (tab) {
         Card(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
             Column(Modifier.padding(9.dp)) {
                 Text("Service: ${c.service}", style = MaterialTheme.typography.labelSmall)
-            }
-                                                                                                                             
-        Text("รุ่นพัฒนา 0.2.0 • สำรวจ BLE ได้ • ยังไม่ส่งคำสั่งควบคุม", style = MaterialTheme.typography.labelSmall)
+        }
     }
 }
+Text("รุ่นพัฒนา 0.2.0 • สำรวจ BLE ได้ • ยังไม่ส่งคำสั่งควบคุม", style = MaterialTheme.typography.labelSmall)
+}
+}
+[span_4](start_span)[span_4](end_span)
+            

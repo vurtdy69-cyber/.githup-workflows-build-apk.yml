@@ -108,7 +108,7 @@ data class CharacteristicRow(val service: String, val uuid: String, val properti
             Text("ตัวอย่างข้อความ", style = MaterialTheme.typography.titleMedium); Text(message, style = MaterialTheme.typography.headlineSmall)
             Text("ตัวอย่างบนโทรศัพท์ ยังไม่ได้ส่งไปยังป้าย")
         } }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("ข้อความ", "วาดภาพ", "รูปภาพ").forEach { FilterChip(tab == it, { tab = it }, label = { Text(it) }) } }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("ข้อความ", "วาดภาพ", "รูปภาพ").forEach { FilterChip(selected = tab == it, {onClick={ tab = it }, label = { Text(it) }) } }
         when (tab) {
             "ข้อความ" -> { OutlinedTextField(message, { message = it }, label = { Text("ข้อความภาษาไทย / English") }, modifier = Modifier.fillMaxWidth()); Text("ความเร็ว ${speed.toInt()}%"); Slider(speed, { speed = it }, valueRange = 0f..100f); Text("สัญลักษณ์: ❤️ ⭐ 😊 ★ ♥") }
             "วาดภาพ" -> Text("พื้นที่วาดภาพ 96×16 จะพัฒนาในขั้นถัดไป")
@@ -118,11 +118,33 @@ data class CharacteristicRow(val service: String, val uuid: String, val properti
         Text(status, style = MaterialTheme.typography.bodyMedium)
         if (connected.isNotBlank()) { Text("เชื่อมต่อ: $connected"); OutlinedButton(onDisconnect) { Text("ยกเลิกการเชื่อมต่อ") } }
         Text("อุปกรณ์ที่พบ", style = MaterialTheme.typography.titleMedium)
-        LazyColumn(Modifier.weight(1f)) {
-            items(devices, key = { it.address }) { d -> Card(Modifier.fillMaxWidth().padding(vertical = 3.dp), onClick = { onSelect(d.device) }) { Column(Modifier.padding(10.dp)) { Text(d.name); Text(d.address, style = MaterialTheme.typography.bodySmall); Text("แตะเพื่อเชื่อมต่อและอ่านข้อมูล BLE", style = MaterialTheme.typography.labelSmall) } } }
-            if (chars.isNotEmpty()) { item { Text("บริการและช่องข้อมูล BLE", style = MaterialTheme.typography.titleMedium); Text("ส่งข้อมูลยังปิดไว้จนกว่าจะยืนยันรูปแบบคำสั่งของป้าย", style = MaterialTheme.typography.bodySmall) } }
-            items(chars, key = { it.service + it.uuid }) { c -> Card(Modifier.fillMaxWidth().padding(vertical = 3.dp)) { Column(Modifier.padding(9.dp)) { Text("Service: ${c.service}", style = MaterialTheme.typography.labelSmall); Text("Characteristic: ${c.uuid}", style = MaterialTheme.typography.bodySmall); Text("คุณสมบัติ: ${c.properties}") } } }
+    LazyColumn(Modifier.weight(1f)) {
+    items(devices, key = { it.address }) { d ->
+        Card(
+            Modifier.fillMaxWidth().padding(vertical = 3.dp),
+            onClick = { onSelect(d.device) }
+        ) {
+            Column(Modifier.padding(10.dp)) {
+                Text(d.name)
+                Text(d.address, style = MaterialTheme.typography.bodySmall)
+            }
         }
+    }
+    if (chars.isNotEmpty()) {
+        item(key = "ble_header") {
+            Text("บริการและช่องข้อมูล BLE", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "ส่งข้อมูลยังปิดไว้จนกว่าจะยืนยันรูปแบบคำสั่งของป้าย",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+    items(chars, key = { it.service + it.uuid }) { c ->
+        Card(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+            Column(Modifier.padding(9.dp)) {
+                Text("Service: ${c.service}", style = MaterialTheme.typography.labelSmall)
+            }
+                                                                                                                             
         Text("รุ่นพัฒนา 0.2.0 • สำรวจ BLE ได้ • ยังไม่ส่งคำสั่งควบคุม", style = MaterialTheme.typography.labelSmall)
     }
 }

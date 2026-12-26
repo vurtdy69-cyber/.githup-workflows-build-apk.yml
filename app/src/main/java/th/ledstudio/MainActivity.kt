@@ -110,7 +110,7 @@ data class CharacteristicRow(val service: String, val uuid: String, val properti
         } }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("ข้อความ", "วาดภาพ", "รูปภาพ").forEach { FilterChip(selected = tab == it, {onClick={ tab = it }, label = { Text(it) }) } }
         when (tab) {
-            "ข้อความ" -> { OutlinedTextField(message, { message = it }, label = { Text("ข้อความภาษาไทย / English") }, modifier = Modifier.fillMaxWidth()); Text("ความเร็ว ${speed.toInt()}%"); Slider(speed, { speed = it }, valueRange = 0f..100f); Text("สัญลักษณ์: ❤️ ⭐ 😊 ★ ♥") }
+            "ข้อความ" -> { OutlinedTextField(message, { message = it }, label = { Text("ข้อความภาษาไทย / English") }, modifier = Modifier.fillMaxWidth()); Text("ความเร็ว ${speed.toInt()}%"); Slider(value=speed,onValueChange= { speed = it }, valueRange = 0f..100f); Text("สัญลักษณ์: ❤️ ⭐ 😊 ★ ♥") }
             "วาดภาพ" -> Text("พื้นที่วาดภาพ 96×16 จะพัฒนาในขั้นถัดไป")
             else -> Text("นำเข้ารูปถ่ายและแปลงเป็นพิกเซล 96×16 จะพัฒนาในขั้นถัดไป")
         }

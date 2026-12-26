@@ -32,15 +32,12 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,7 +72,7 @@ data class PresetItem(
 )
 
 // ==========================================
-// 2. Packet Builder (ระบบแปลงเฟรมแพ็กเกจภาษาไทย)
+// 2. Packet Builder (ระบบแปลงเฟรมแพ็กเกจ)
 // ==========================================
 
 object LedPacketBuilder {
@@ -116,8 +113,8 @@ object LedPacketBuilder {
         val packet = mutableListOf<Byte>()
         packet.add(HEADER)
         packet.add(length)
-        packet.add(0x11) // Command: Text Marquee
-        packet.add(language.code) // Language identifier
+        packet.add(0x11)
+        packet.add(language.code)
         packet.add(speed.coerceIn(1, 10).toByte())
         packet.add(r)
         packet.add(g)
@@ -130,7 +127,7 @@ object LedPacketBuilder {
     fun buildBitmapPacket(matrix: List<Color>): ByteArray {
         val packet = mutableListOf<Byte>()
         packet.add(HEADER)
-        packet.add(0x42) // Command: Matrix Pixel (8x8 = 64 nodes)
+        packet.add(0x42)
         matrix.take(64).forEach { c ->
             val isLit = (c.red + c.green + c.blue) > 0.2f
             packet.add(if (isLit) 0x01 else 0x00)
@@ -150,7 +147,6 @@ class MainActivity : ComponentActivity() {
     private var bluetoothGatt: BluetoothGatt? = null
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
 
-    // Standard BLE UART & Common LED UUIDs
     private val serviceUuid = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
     private val charUuid = UUID.fromString("0000fff3-0000-1000-8000-00805f9b34fb")
 
@@ -193,7 +189,6 @@ class MainActivity : ComponentActivity() {
         }
 
         scanner.startScan(callback)
-        // หยุดสแกนอัตโนมัติใน 8 วินาที
         window.decorView.postDelayed({
             try { scanner.stopScan(callback) } catch (_: Exception) {}
             onFinish()
@@ -237,4 +232,37 @@ class MainActivity : ComponentActivity() {
         val gatt = bluetoothGatt
         val ch = writeCharacteristic
         if (gatt == null || ch == null) {
-            Toast.makeText(this, "ยังไม่ได้เชื่อมต่ออุปกรณ์ BLE (ส่งในโหมดจำลอง)", Toast.LENGTH_SH
+            Toast.makeText(this, "ยังไม่ได้เชื่อมต่ออุปกรณ์ BLE (ส่งในโหมดจำลอง)", Toast.LENGTH_SHORT).show()
+            return
+        }
+        ch.value = data
+        ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        gatt.writeCharacteristic(ch)
+    }
+}
+
+// ==========================================
+// 4. Main App UI Screen (Jetpack Compose)
+// ==========================================
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainAppScreen(
+    onScanClick: ((DiscoveredDevice) -> Unit, () -> Unit) -> Unit,
+    onConnectDevice: (BluetoothDevice, (Boolean, String) -> Unit) -> Unit,
+    onDisconnect: () -> Unit,
+    onSendPacket: (ByteArray) -> Unit
+) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var isConnected by remember { mutableStateOf(false) }
+    var connectedName by remember { mutableStateOf("") }
+    var isScanning by remember { mutableStateOf(false) }
+    val discoveredList = remember { mutableStateListOf<DiscoveredDevice>() }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val granted = permissions.values.all { it }
+        if (granted) {
+            isScanning = tru
+

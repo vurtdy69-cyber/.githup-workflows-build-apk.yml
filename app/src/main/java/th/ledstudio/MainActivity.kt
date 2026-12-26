@@ -1,62 +1,224 @@
 package th.ledstudio
 
+import android.Manifest
 import android.annotation.SuppressLint
-import android.bluetooth.*
-import android.bluetooth.le.*
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import java.nio.charset.StandardCharsets
+import java.util.UUID
 
-data class DiscoveredDevice(val device: BluetoothDevice, val name: String, val address: String)
-data class DiscoveredChar(val service: String, val uuid: String)
+// ==========================================
+// 1. Data Models & Constants
+// ==========================================
+
+data class DiscoveredDevice(
+    val name: String,
+    val address: String,
+    val device: BluetoothDevice
+)
+
+enum class LedLanguage(val displayName: String, val code: Byte) {
+    THAI("ภาษาไทย", 0x01),
+    ENGLISH("English", 0x02),
+    CHINESE("中文 (จีน)", 0x03),
+    JAPANESE("日本語 (ญี่ปุ่น)", 0x04)
+}
+
+data class PresetItem(
+    val id: String,
+    val title: String,
+    val category: String,
+    val text: String,
+    val color: Color,
+    val language: LedLanguage
+)
+
+// ==========================================
+// 2. Packet Builder (ระบบแปลงเฟรมแพ็กเกจภาษาไทย)
+// ==========================================
+
+object LedPacketBuilder {
+    private const val HEADER: Byte = 0x7E
+    private const val FOOTER: Byte = 0xEF.toByte()
+
+    fun buildPowerPacket(isOn: Boolean): ByteArray {
+        return byteArrayOf(
+            HEADER, 0x04, 0x04,
+            if (isOn) 0x01 else 0x00,
+            0x00, 0xFF.toByte(), 0xFF.toByte(), 0x00, FOOTER
+        )
+    }
+
+    fun buildColorPacket(red: Int, green: Int, blue: Int): ByteArray {
+        return byteArrayOf(
+            HEADER, 0x07, 0x05, 0x03,
+            red.toByte(), green.toByte(), blue.toByte(),
+            0x10, FOOTER
+        )
+    }
+
+    fun buildBrightnessPacket(levelPercent: Int): ByteArray {
+        val level = levelPercent.coerceIn(0, 100).toByte()
+        return byteArrayOf(
+            HEADER, 0x04, 0x01, level,
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x00, FOOTER
+        )
+    }
+
+    fun buildTextPacket(text: String, language: LedLanguage, speed: Int, color: Color): ByteArray {
+        val textBytes = text.toByteArray(StandardCharsets.UTF_8)
+        val length = (textBytes.size + 8).toByte()
+        val r = (color.red * 255).toInt().toByte()
+        val g = (color.green * 255).toInt().toByte()
+        val b = (color.blue * 255).toInt().toByte()
+
+        val packet = mutableListOf<Byte>()
+        packet.add(HEADER)
+        packet.add(length)
+        packet.add(0x11) // Command: Text Marquee
+        packet.add(language.code) // Language identifier
+        packet.add(speed.coerceIn(1, 10).toByte())
+        packet.add(r)
+        packet.add(g)
+        packet.add(b)
+        textBytes.forEach { packet.add(it) }
+        packet.add(FOOTER)
+        return packet.toByteArray()
+    }
+
+    fun buildBitmapPacket(matrix: List<Color>): ByteArray {
+        val packet = mutableListOf<Byte>()
+        packet.add(HEADER)
+        packet.add(0x42) // Command: Matrix Pixel (8x8 = 64 nodes)
+        matrix.take(64).forEach { c ->
+            val isLit = (c.red + c.green + c.blue) > 0.2f
+            packet.add(if (isLit) 0x01 else 0x00)
+        }
+        packet.add(FOOTER)
+        return packet.toByteArray()
+    }
+}
+
+// ==========================================
+// 3. Main Activity
+// ==========================================
 
 class MainActivity : ComponentActivity() {
+
     private var bluetoothAdapter: BluetoothAdapter? = null
     private var bluetoothGatt: BluetoothGatt? = null
+    private var writeCharacteristic: BluetoothGattCharacteristic? = null
+
+    // Standard BLE UART & Common LED UUIDs
+    private val serviceUuid = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
+    private val charUuid = UUID.fromString("0000fff3-0000-1000-8000-00805f9b34fb")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        bluetoothAdapter = bm?.adapter
+
+        val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        bluetoothAdapter = bluetoothManager?.adapter
 
         setContent {
             MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    LedStudioApp(
-                        onStartScan = { bluetoothAdapter?.bluetoothLeScanner?.startScan(it) },
-                        onStopScan = { bluetoothAdapter?.bluetoothLeScanner?.stopScan(it) },
-                        onConnect = { device, onFound -> connectGatt(device, onFound) },
-                        onDisconnect = { disconnectGatt() }
-                    )
-                }
+                MainAppScreen(
+                    onScanClick = { onFound, onFinish -> startBleScan(onFound, onFinish) },
+                    onConnectDevice = { device, onStateChange -> connectToGatt(device, onStateChange) },
+                    onDisconnect = { disconnectGatt() },
+                    onSendPacket = { data -> sendBleData(data) }
+                )
             }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun connectGatt(device: BluetoothDevice, onFound: (List<DiscoveredChar>) -> Unit) {
-        disconnectGatt()
+    private fun startBleScan(onFound: (DiscoveredDevice) -> Unit, onFinish: () -> Unit) {
+        val scanner = bluetoothAdapter?.bluetoothLeScanner
+        if (scanner == null) {
+            Toast.makeText(this, "กรุณาเปิดบลูทูธก่อนสแกน", Toast.LENGTH_SHORT).show()
+            onFinish()
+            return
+        }
+
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val dev = result.device
+                val name = dev.name ?: "อุปกรณ์นิรนาม"
+                onFound(DiscoveredDevice(name, dev.address, dev))
+            }
+            override fun onScanFailed(errorCode: Int) {
+                onFinish()
+            }
+        }
+
+        scanner.startScan(callback)
+        // หยุดสแกนอัตโนมัติใน 8 วินาที
+        window.decorView.postDelayed({
+            try { scanner.stopScan(callback) } catch (_: Exception) {}
+            onFinish()
+        }, 8000)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectToGatt(device: BluetoothDevice, onStateChange: (Boolean, String) -> Unit) {
+        bluetoothGatt?.close()
         bluetoothGatt = device.connectGatt(this, false, object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                if (newState == BluetoothProfile.STATE_CONNECTED) gatt.discoverServices()
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    runOnUiThread { onStateChange(true, device.name ?: device.address) }
+                    gatt.discoverServices()
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    runOnUiThread { onStateChange(false, "") }
+                    writeCharacteristic = null
+                }
             }
+
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
                 if (status == BluetoothGatt.GATT_SUCCESS) {
-                    val list = gatt.services.flatMap { s ->
-                        s.characteristics.map { c ->
-                            DiscoveredChar(s.uuid.toString().take(8), c.uuid.toString().take(8))
-                        }
-                    }
-                    onFound(list)
+                    val service = gatt.getService(serviceUuid) ?: gatt.services.firstOrNull()
+                    writeCharacteristic = service?.getCharacteristic(charUuid)
+                        ?: service?.characteristics?.firstOrNull()
                 }
             }
         })
@@ -67,99 +229,12 @@ class MainActivity : ComponentActivity() {
         bluetoothGatt?.disconnect()
         bluetoothGatt?.close()
         bluetoothGatt = null
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun LedStudioApp(
-    onStartScan: (ScanCallback) -> Unit,
-    onStopScan: (ScanCallback) -> Unit,
-    onConnect: (BluetoothDevice, (List<DiscoveredChar>) -> Unit) -> Unit,
-    onDisconnect: () -> Unit
-) {
-    var connected by remember { mutableStateOf("") }
-    val devices = remember { mutableStateListOf<DiscoveredDevice>() }
-    val chars = remember { mutableStateListOf<DiscoveredChar>() }
-    var isScanning by remember { mutableStateOf(false) }
-
-    val scanCallback = remember {
-        object : ScanCallback() {
-            @SuppressLint("MissingPermission")
-            override fun onScanResult(type: Int, result: ScanResult) {
-                val dev = result.device
-                val addr = dev.address
-                if (devices.none { it.address == addr }) {
-                    devices.add(DiscoveredDevice(dev, dev.name ?: "อุปกรณ์นิรนาม", addr))
-                }
-            }
-        }
+        writeCharacteristic = null
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("LED Studio TH") },
-                actions = {
-                    Button(onClick = {
-                        if (isScanning) onStopScan(scanCallback) else { devices.clear(); onStartScan(scanCallback) }
-                        isScanning = !isScanning
-                    }) {
-                        Text(if (isScanning) "หยุดสแกน" else "สแกน BLE")
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
-            if (connected.isNotBlank()) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("เชื่อมต่อ: $connected")
-                    OutlinedButton(onClick = { onDisconnect(); connected = ""; chars.clear() }) {
-                        Text("ตัดการเชื่อมต่อ")
-                    }
-                }
-            }
-
-            Text("อุปกรณ์ที่พบ (${devices.size})", style = MaterialTheme.typography.titleMedium)
-
-            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                items(devices, key = { it.address }) { d ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp).clickable {
-                            onStopScan(scanCallback)
-                            isScanning = false
-                            connected = d.name
-                            onConnect(d.device) { chars.clear(); chars.addAll(it) }
-                        }
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(d.name, style = MaterialTheme.typography.bodyLarge)
-                            Text(d.address, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-
-                if (chars.isNotEmpty()) {
-                    item(key = "header") {
-                        Text("บริการและช่องข้อมูล BLE", modifier = Modifier.padding(top = 12.dp))
-                    }
-                    items(chars, key = { "${it.service}_${it.uuid}" }) { c ->
-                        Card(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                            Text("Service: ${c.service} | Char: ${c.uuid}", modifier = Modifier.padding(8.dp))
-                        }
-                    }
-                }
-
-                // แก้ไข: ครอบด้วย item { ... } เพื่อป้องกัน Syntax Error
-                item(key = "footer") {
-                    Text(
-                        "รุ่นพัฒนา 0.2.0 - สำรวจ BLE และอ่าน GATT สำเร็จ",
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(top = 12.dp)
-                    )
-                }
-            }
-        }
-    }
-}
+    @SuppressLint("MissingPermission")
+    private fun sendBleData(data: ByteArray) {
+        val gatt = bluetoothGatt
+        val ch = writeCharacteristic
+        if (gatt == null || ch == null) {
+            Toast.makeText(this, "ยังไม่ได้เชื่อมต่ออุปกรณ์ BLE (ส่งในโหมดจำลอง)", Toast.LENGTH_SH

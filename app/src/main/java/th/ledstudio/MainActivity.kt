@@ -176,5 +176,6 @@ when (tab) {
 Text("รุ่นพัฒนา 0.2.0 • สำรวจ BLE ได้ • ยังไม่ส่งคำสั่งควบคุม", style = MaterialTheme.typography.labelSmall)
 }
 }
-[span_4](start_span)[span_4](end_span)
+
+    
             

@@ -257,7 +257,7 @@ class MainActivity : ComponentActivity() {
                         val name = dev.name ?: "อุปกรณ์นิรนาม"
                         onFound(DiscoveredDevice(name, dev.address, dev))
                     } catch (e: Throwable) {
-                        // ignore SecurityException on modern Android
+                        // ignore SecurityException
                     }
                 }
                 override fun onScanFailed(errorCode: Int) {
@@ -281,4 +281,4 @@ class MainActivity : ComponentActivity() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun connectToGatt(device: BluetoothDevice, onStateCha
+    private fun connectToGatt(device: BluetoothDevice, onStateChange: (Boolean, Str

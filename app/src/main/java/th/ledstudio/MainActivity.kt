@@ -234,9 +234,9 @@ class MainActivity : ComponentActivity() {
                     var targetChar: BluetoothGattCharacteristic? = null
                     for (service in gatt.services) {
                         for (ch in service.characteristics) {
-                            val props = ch.properties
-                            val canWrite = (props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
-                            val canWriteNoResp = (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                            val props: Int = ch.properties
+                            val canWrite: Boolean = (props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+                            val canWriteNoResp: Boolean = (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
                             if (canWrite || canWriteNoResp) {
                                 targetChar = ch
                                 break
@@ -268,7 +268,6 @@ class MainActivity : ComponentActivity() {
         }
 
         CoroutineScope(Dispatchers.IO).launch {
-            val chunkSize = 20
-            var offset = 0
-            while (offset < data.size) {
-                val end =
+            val chunkSize: Int = 20
+            var offset: Int = 0
+            val totalSize: Int =

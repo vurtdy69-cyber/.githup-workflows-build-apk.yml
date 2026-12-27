@@ -190,12 +190,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        try {
-            val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-            bluetoothAdapter = bluetoothManager?.adapter
-        } catch (e: Exception) {
-            bluetoothAdapter = null
-        }
+        initBluetoothSafely()
 
         setContent {
             val darkColors = darkColorScheme(
@@ -207,23 +202,40 @@ class MainActivity : ComponentActivity() {
                 onBackground = Color(0xFFF1F5F9)
             )
             MaterialTheme(colorScheme = darkColors) {
-                MainAppScreen(
-                    onScanClick = { onFound: (DiscoveredDevice) -> Unit, onFinish: () -> Unit ->
-                        startBleScan(onFound, onFinish)
-                    },
-                    onConnectDevice = { device: BluetoothDevice, onStateChange: (Boolean, String) -> Unit ->
-                        connectToGatt(device, onStateChange)
-                    },
-                    onDisconnect = { disconnectGatt() },
-                    onSendPacket = { data: ByteArray -> sendBleDataChunked(data) }
-                )
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    MainAppScreen(
+                        onScanClick = { onFound: (DiscoveredDevice) -> Unit, onFinish: () -> Unit ->
+                            startBleScan(onFound, onFinish)
+                        },
+                        onConnectDevice = { device: BluetoothDevice, onStateChange: (Boolean, String) -> Unit ->
+                            connectToGatt(device, onStateChange)
+                        },
+                        onDisconnect = { disconnectGatt() },
+                        onSendPacket = { data: ByteArray -> sendBleDataChunked(data) }
+                    )
+                }
             }
+        }
+    }
+
+    private fun initBluetoothSafely() {
+        try {
+            val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bluetoothAdapter = bluetoothManager?.adapter
+        } catch (e: Throwable) {
+            bluetoothAdapter = null
         }
     }
 
     @SuppressLint("MissingPermission")
     private fun startBleScan(onFound: (DiscoveredDevice) -> Unit, onFinish: () -> Unit) {
         try {
+            if (bluetoothAdapter == null) {
+                initBluetoothSafely()
+            }
             val adapter = bluetoothAdapter
             if (adapter == null || !adapter.isEnabled) {
                 Toast.makeText(this, "กรุณาเปิดบลูทูธบนโทรศัพท์ก่อนสแกน", Toast.LENGTH_SHORT).show()
@@ -244,8 +256,8 @@ class MainActivity : ComponentActivity() {
                         val dev = result.device
                         val name = dev.name ?: "อุปกรณ์นิรนาม"
                         onFound(DiscoveredDevice(name, dev.address, dev))
-                    } catch (e: SecurityException) {
-                        // ignore
+                    } catch (e: Throwable) {
+                        // ignore SecurityException on modern Android
                     }
                 }
                 override fun onScanFailed(errorCode: Int) {
@@ -257,22 +269,16 @@ class MainActivity : ComponentActivity() {
             window.decorView.postDelayed({
                 try {
                     scanner.stopScan(callback)
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     // ignore
                 }
                 onFinish()
             }, 8000)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Toast.makeText(this, "เกิดข้อผิดพลาดในการสแกน: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
             onFinish()
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun connectToGatt(device: BluetoothDevice, onStateChange: (Boolean, String) -> Unit) {
-        try {
-            bluetoothGatt?.close()
-            bluetoothGatt = device.connectGatt(this, false, object : BluetoothGattCallback() {
-                override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                    if (newState == BluetoothProfile.STATE_CONNECTED) {
-                        val devName = try { device.name ?: device.addr
+    private fun connectToGatt(device: BluetoothDevice, onStateCha

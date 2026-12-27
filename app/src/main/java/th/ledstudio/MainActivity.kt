@@ -235,4 +235,40 @@ class MainActivity : ComponentActivity() {
                     for (service in gatt.services) {
                         for (ch in service.characteristics) {
                             val props = ch.properties
-                            if ((props and BluetoothGattCharacteristic.PROPE
+                            val canWrite = (props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+                            val canWriteNoResp = (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                            if (canWrite || canWriteNoResp) {
+                                targetChar = ch
+                                break
+                            }
+                        }
+                        if (targetChar != null) break
+                    }
+                    writeCharacteristic = targetChar
+                }
+            }
+        })
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun disconnectGatt() {
+        bluetoothGatt?.disconnect()
+        bluetoothGatt?.close()
+        bluetoothGatt = null
+        writeCharacteristic = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sendBleDataChunked(data: ByteArray) {
+        val gatt = bluetoothGatt
+        val ch = writeCharacteristic
+        if (gatt == null || ch == null) {
+            Toast.makeText(this, "คำเตือน: ยังไม่ได้เชื่อมต่ออุปกรณ์ BLE (ทำงานในโหมดจำลอง)", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        CoroutineScope(Dispatchers.IO).launch {
+            val chunkSize = 20
+            var offset = 0
+            while (offset < data.size) {
+                

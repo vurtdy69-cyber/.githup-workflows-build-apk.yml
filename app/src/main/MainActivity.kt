@@ -23,6 +23,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -38,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,15 +49,36 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // ==========================================
-// 1. Data Models & Constants
+// 1. Data Models & Constants (ตามคู่มือ iPixel Color)
 // ==========================================
 
 data class DiscoveredDevice(
     val name: String,
     val address: String,
     val device: BluetoothDevice
+)
+
+data class LedDimension(
+    val cols: Int,
+    val rows: Int,
+    val label: String
+)
+
+val SupportedDimensions = listOf(
+    LedDimension(16, 16, "16×16 (สี่เหลี่ยมจัตุรัส)"),
+    LedDimension(32, 16, "32×16 (ป้ายมินิ)"),
+    LedDimension(64, 16, "64×16 (ป้ายยาวมาตรฐาน)"),
+    LedDimension(64, 20, "64×20 (บอร์ด TR2310 ของคุณ)"),
+    LedDimension(64, 32, "64×32 (ป้ายหน้ากว้าง 2:1)"),
+    LedDimension(96, 16, "96×16 (ป้ายยาว 1 เมตร)"),
+    LedDimension(96, 20, "96×20 (ป้ายยาวพิเศษ)"),
+    LedDimension(128, 16, "128×16 (ป้ายยาวขนาดใหญ่)"),
+    LedDimension(128, 32, "128×32 (ป้ายบิ๊กไซต์ Ultra Wide)")
 )
 
 enum class LedLanguage(val displayName: String, val code: Byte) {
@@ -81,7 +105,7 @@ data class ProgramItem(
 )
 
 // ==========================================
-// 2. Packet Builder (ตัวแปลงเฟรมข้อมูลไบต์)
+// 2. Packet Builder (ตัวแปลงโปรโตคอลไบต์)
 // ==========================================
 
 object LedPacketBuilder {
@@ -137,8 +161,8 @@ object LedPacketBuilder {
         val packet = mutableListOf<Byte>()
         packet.add(HEADER)
         packet.add(0x42)
-        packet.add(cols.toByte())
-        packet.add(rows.toByte())
+        packet.add((cols and 0xFF).toByte())
+        packet.add((rows and 0xFF).toByte())
         matrix.forEach { c ->
             val isLit = (c.red + c.green + c.blue) > 0.2f
             packet.add(if (isLit) 0x01 else 0x00)
@@ -146,10 +170,15 @@ object LedPacketBuilder {
         packet.add(FOOTER)
         return packet.toByteArray()
     }
+
+    fun buildClockPacket(): ByteArray {
+        val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        return buildTextPacket(timeStr, LedLanguage.ENGLISH, 1, Color(0xFF38BDF8))
+    }
 }
 
 // ==========================================
-// 3. Main Activity
+// 3. Main Activity (Crash-Safe + Auto MTU)
 // ==========================================
 
 class MainActivity : ComponentActivity() {
@@ -161,8 +190,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        bluetoothAdapter = bluetoothManager?.adapter
+        try {
+            val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bluetoothAdapter = bluetoothManager?.adapter
+        } catch (e: Exception) {
+            bluetoothAdapter = null
+        }
 
         setContent {
             val darkColors = darkColorScheme(
@@ -190,84 +223,56 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("MissingPermission")
     private fun startBleScan(onFound: (DiscoveredDevice) -> Unit, onFinish: () -> Unit) {
-        val scanner = bluetoothAdapter?.bluetoothLeScanner
-        if (scanner == null) {
-            Toast.makeText(this, "กรุณาเปิดบลูทูธก่อนสแกน", Toast.LENGTH_SHORT).show()
-            onFinish()
-            return
-        }
-
-        val callback = object : ScanCallback() {
-            override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val dev = result.device
-                val name = dev.name ?: "อุปกรณ์นิรนาม"
-                onFound(DiscoveredDevice(name, dev.address, dev))
-            }
-            override fun onScanFailed(errorCode: Int) {
+        try {
+            val adapter = bluetoothAdapter
+            if (adapter == null || !adapter.isEnabled) {
+                Toast.makeText(this, "กรุณาเปิดบลูทูธบนโทรศัพท์ก่อนสแกน", Toast.LENGTH_SHORT).show()
                 onFinish()
+                return
             }
-        }
 
-        scanner.startScan(callback)
-        window.decorView.postDelayed({
-            try { scanner.stopScan(callback) } catch (_: Exception) {}
+            val scanner = adapter.bluetoothLeScanner
+            if (scanner == null) {
+                Toast.makeText(this, "ไม่พบบริการบลูทูธ LE", Toast.LENGTH_SHORT).show()
+                onFinish()
+                return
+            }
+
+            val callback = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, result: ScanResult) {
+                    try {
+                        val dev = result.device
+                        val name = dev.name ?: "อุปกรณ์นิรนาม"
+                        onFound(DiscoveredDevice(name, dev.address, dev))
+                    } catch (e: SecurityException) {
+                        // ignore
+                    }
+                }
+                override fun onScanFailed(errorCode: Int) {
+                    onFinish()
+                }
+            }
+
+            scanner.startScan(callback)
+            window.decorView.postDelayed({
+                try {
+                    scanner.stopScan(callback)
+                } catch (e: Exception) {
+                    // ignore
+                }
+                onFinish()
+            }, 8000)
+        } catch (e: Exception) {
+            Toast.makeText(this, "เกิดข้อผิดพลาดในการสแกน: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
             onFinish()
-        }, 8000)
+        }
     }
 
     @SuppressLint("MissingPermission")
     private fun connectToGatt(device: BluetoothDevice, onStateChange: (Boolean, String) -> Unit) {
-        bluetoothGatt?.close()
-        bluetoothGatt = device.connectGatt(this, false, object : BluetoothGattCallback() {
-            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    runOnUiThread { onStateChange(true, device.name ?: device.address) }
-                    gatt.discoverServices()
-                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    runOnUiThread { onStateChange(false, "") }
-                    writeCharacteristic = null
-                }
-            }
-
-            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    var targetChar: BluetoothGattCharacteristic? = null
-                    for (service in gatt.services) {
-                        for (ch in service.characteristics) {
-                            val props: Int = ch.properties
-                            val canWrite: Boolean = (props and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
-                            val canWriteNoResp: Boolean = (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
-                            if (canWrite || canWriteNoResp) {
-                                targetChar = ch
-                                break
-                            }
-                        }
-                        if (targetChar != null) break
-                    }
-                    writeCharacteristic = targetChar
-                }
-            }
-        })
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun disconnectGatt() {
-        bluetoothGatt?.disconnect()
-        bluetoothGatt?.close()
-        bluetoothGatt = null
-        writeCharacteristic = null
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun sendBleDataChunked(data: ByteArray) {
-        val gatt = bluetoothGatt
-        val ch = writeCharacteristic
-        if (gatt == null || ch == null) {
-            Toast.makeText(this, "คำเตือน: ยังไม่ได้เชื่อมต่ออุปกรณ์ BLE (ทำงานในโหมดจำลอง)", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        CoroutineScope(Dispatchers.IO).launch {
-            val chunkSize: Int = 20
-            var offset: Int = 0
-            val totalSize: Int =
+        try {
+            bluetoothGatt?.close()
+            bluetoothGatt = device.connectGatt(this, false, object : BluetoothGattCallback() {
+                override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                    if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        val devName = try { device.name ?: device.addr

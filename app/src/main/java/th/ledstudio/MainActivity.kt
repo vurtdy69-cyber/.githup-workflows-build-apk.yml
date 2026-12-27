@@ -46,7 +46,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.nio.charset.StandardCharsets
-import java.util.UUID
 
 // ==========================================
 // 1. Data Models & Constants
@@ -78,11 +77,11 @@ data class ProgramItem(
     val id: Long,
     val text: String,
     val color: Color,
-    val isChecked: Boolean = true
+    var isChecked: Boolean = true
 )
 
 // ==========================================
-// 2. Packet Builder (ระบบแปลงข้อมูลไบต์)
+// 2. Packet Builder (ตัวแปลงเฟรมข้อมูลไบต์)
 // ==========================================
 
 object LedPacketBuilder {
@@ -94,14 +93,6 @@ object LedPacketBuilder {
             HEADER, 0x04, 0x04,
             if (isOn) 0x01 else 0x00,
             0x00, 0xFF.toByte(), 0xFF.toByte(), 0x00, FOOTER
-        )
-    }
-
-    fun buildColorPacket(red: Int, green: Int, blue: Int): ByteArray {
-        return byteArrayOf(
-            HEADER, 0x07, 0x05, 0x03,
-            red.toByte(), green.toByte(), blue.toByte(),
-            0x10, FOOTER
         )
     }
 
@@ -174,12 +165,24 @@ class MainActivity : ComponentActivity() {
         bluetoothAdapter = bluetoothManager?.adapter
 
         setContent {
-            AppTheme {
+            val darkColors = darkColorScheme(
+                primary = Color(0xFFFACC15),
+                onPrimary = Color(0xFF0F172A),
+                surface = Color(0xFF141A26),
+                onSurface = Color(0xFFF1F5F9),
+                background = Color(0xFF0B0F17),
+                onBackground = Color(0xFFF1F5F9)
+            )
+            MaterialTheme(colorScheme = darkColors) {
                 MainAppScreen(
-                    onScanClick = { onFound, onFinish -> startBleScan(onFound, onFinish) },
-                    onConnectDevice = { device, onStateChange -> connectToGatt(device, onStateChange) },
+                    onScanClick = { onFound: (DiscoveredDevice) -> Unit, onFinish: () -> Unit ->
+                        startBleScan(onFound, onFinish)
+                    },
+                    onConnectDevice = { device: BluetoothDevice, onStateChange: (Boolean, String) -> Unit ->
+                        connectToGatt(device, onStateChange)
+                    },
                     onDisconnect = { disconnectGatt() },
-                    onSendPacket = { data -> sendBleDataChunked(data) }
+                    onSendPacket = { data: ByteArray -> sendBleDataChunked(data) }
                 )
             }
         }
@@ -231,3 +234,5 @@ class MainActivity : ComponentActivity() {
                     var targetChar: BluetoothGattCharacteristic? = null
                     for (service in gatt.services) {
                         for (ch in service.characteristics) {
+                            val props = ch.properties
+                            if ((props and BluetoothGattCharacteristic.PROPE

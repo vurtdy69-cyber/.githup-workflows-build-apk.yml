@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
     private var bluetoothGatt: BluetoothGatt? = null
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
 
-    // สถานะ UI
+    // ตัวแปรสถานะส่วนติดต่อผู้ใช้ (UI State)
     private var connectionStatus by mutableStateOf("กำลังรอเชื่อมต่อ...")
     private var connectedDeviceName by mutableStateOf("ยังไม่ได้เชื่อมต่อ")
     private var connectedUuid by mutableStateOf("-")
@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
 
     private val bleWriteMutex = Mutex()
 
-    // UUID ชิปบอร์ด iPixel Color (Shenzhen Heaton / TR2310)
+    // UUID สำหรับชิปควบคุม iPixel Color (Shenzhen Heaton / TR2310)
     private val targetServiceUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb")
     private val targetCharUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb")
 
@@ -223,7 +223,7 @@ class MainActivity : ComponentActivity() {
 
                         gatt.requestMtu(512)
 
-                        // ส่งชุดคำสั่งปลุกหน้าจอ, หยุดโปรแกรมเดิม, และเร่งความสว่าง 100%
+                        // ส่งชุดคำสั่งตั้งค่าเริ่มต้น เปิดหน้าจอ และกำหนดความสว่าง 100%
                         sendInitializationSequence(gatt, foundChar)
                     } else {
                         connectionStatus = "เชื่อมต่อสำเร็จ แต่ไม่พบช่องสัญญาณเขียนข้อมูล"
@@ -235,28 +235,28 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    // ส่งชุดคำสั่งล้างค่าและเตรียมพร้อมหน้าจอ
+    // คำสั่งกำหนดค่าเริ่มต้นการทำงานของอุปกรณ์
     private fun sendInitializationSequence(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic) {
         CoroutineScope(Dispatchers.IO).launch {
-            // 1. Handshake / Sync Time (0x0180)
+            // 1. ซิงค์เวลาและตั้งค่า Handshake (0x0180)
             val handshakePacket = byteArrayOf(0x05, 0x00, 0x01, 0x80.toByte(), 0x01)
             writeChunkedData(gatt, ch, handshakePacket, showToast = false)
             delay(50)
 
-            // 2. Power ON (0x0107)
+            // 2. คำสั่งเปิดการทำงานของหน้าจอ (0x0107)
             val powerOnPacket = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
             writeChunkedData(gatt, ch, powerOnPacket, showToast = false)
             delay(50)
 
-            // 3. Set Brightness 100% (0x8004, 0x64)
+            // 3. กำหนดความสว่างที่ระดับ 100% (0x8004, 0x64)
             val brightnessPacket = byteArrayOf(0x05, 0x00, 0x80.toByte(), 0x04, 0x64)
             writeChunkedData(gatt, ch, brightnessPacket, showToast = false)
         }
     }
 
-    // คำสั่งเปิด/ปิดจอ
+    // คำสั่งควบคุมการเปิดและปิดหน้าจอ
     private fun sendPowerCommand(turnOn: Boolean) {
-        val gatt = bluetoothGatt
+        val gatt = bluetoothGatt ?: return
         val ch = writeCharacteristic ?: return
         CoroutineScope(Dispatchers.IO).launch {
             val stateByte = if (turnOn) 0x01.toByte() else 0x00.toByte()
@@ -265,19 +265,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // คำสั่งหยุดโปรแกรมที่ค้างและล้างหน้าจอเป็นสีดำ (Stop Loop & Clear Screen)
+    // คำสั่งระงับโปรแกรมเดิมและล้างหน้าจอแสดงผล
     private fun sendClearAndStopCommand() {
-        val gatt = bluetoothGatt
+        val gatt = bluetoothGatt ?: return
         val ch = writeCharacteristic ?: return
 
         CoroutineScope(Dispatchers.IO).launch {
-            // ส่งคำสั่ง Clear Program / Reset Loop
+            // ส่งคำสั่งระงับการวนซ้ำของโปรแกรม (Reset Program Loop)
             val stopLoopPacket = byteArrayOf(0x05, 0x00, 0x02, 0x01, 0x00)
             writeChunkedData(gatt, ch, stopLoopPacket, showToast = false)
             delay(40)
 
-            // ส่งเฟรมสีดำสนิท 64x20 เพื่อล้างหลอดไฟทั้งหมด
-            val blackPixelData = ByteArray(panelWidth * panelHeight * 2) // ค่าเริ่มต้นคือ 0x00 ทั้งหมด
+            // ส่งข้อมูลเฟรมพิกเซลสีดำขนาด 64x20 เพื่อล้างการแสดงผล
+            val blackPixelData = ByteArray(panelWidth * panelHeight * 2)
             val totalPayloadLen = blackPixelData.size + 4
             val clearPacket = ByteArray(totalPayloadLen + 4)
 
@@ -291,17 +291,16 @@ class MainActivity : ComponentActivity() {
             clearPacket[7] = 0x00.toByte()
             System.arraycopy(blackPixelData, 0, clearPacket, 8, blackPixelData.size)
 
-            writeChunkedData(gatt, ch, clearPacket, showToast = true, successMessage = "ล้างหน้าจอและหยุดโปรแกรมเดิมสำเร็จ!")
+            writeChunkedData(gatt, ch, clearPacket, showToast = true, successMessage = "ล้างหน้าจอและระงับโปรแกรมเดิมสำเร็จ")
         }
     }
 
-    // ยิงลายทดสอบพิกเซล (Color Pattern Diagnostic)
+    // คำสั่งส่งรูปแบบทดสอบพิกเซล (Diagnostic Pattern)
     private fun sendDiagnosticPattern() {
-        val gatt = bluetoothGatt
+        val gatt = bluetoothGatt ?: return
         val ch = writeCharacteristic ?: return
 
         CoroutineScope(Dispatchers.IO).launch {
-            // ปลุกจอและเร่งไฟก่อน
             val powerOn = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
             writeChunkedData(gatt, ch, powerOn, showToast = false)
             delay(30)
@@ -312,7 +311,6 @@ class MainActivity : ComponentActivity() {
 
             val paint = Paint().apply { strokeWidth = 1f }
 
-            // วาดกรอบสี แดง - เขียว - น้ำเงิน เพื่อตรวจสอบการทำงานของหลอดไฟ
             for (x in 0 until panelWidth) {
                 for (y in 0 until panelHeight) {
                     val color = when {
@@ -329,11 +327,11 @@ class MainActivity : ComponentActivity() {
 
             val pixelData = convertBitmapToRgb565(testBitmap)
             val fullPacket = buildPixelPacket(pixelData)
-            writeChunkedData(gatt, ch, fullPacket, showToast = true, successMessage = "ส่งลายทดสอบพิกเซลเรียบร้อย!")
+            writeChunkedData(gatt, ch, fullPacket, showToast = true, successMessage = "ส่งรูปแบบทดสอบพิกเซลเรียบร้อยแล้ว")
         }
     }
 
-    // แปลงข้อความตัวอักษรเป็นพิกเซลและส่งเข้าจอ
+    // แปลงข้อความเป็นข้อมูลพิกเซลและส่งไปยังบอร์ดควบคุม
     private fun sendTextAsPixelData(text: String, colorArgb: Int) {
         val gatt = bluetoothGatt
         val ch = writeCharacteristic
@@ -343,7 +341,7 @@ class MainActivity : ComponentActivity() {
         }
 
         CoroutineScope(Dispatchers.IO).launch {
-            // 1. รับประกันว่าจอเปิดอยู่และปรับความสว่าง 100%
+            // 1. ตรวจสอบการเปิดหน้าจอและการตั้งค่าความสว่างที่ระดับสูงสุด
             val powerOnPacket = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
             writeChunkedData(gatt, ch, powerOnPacket, showToast = false)
             delay(30)
@@ -352,7 +350,7 @@ class MainActivity : ComponentActivity() {
             writeChunkedData(gatt, ch, brightnessPacket, showToast = false)
             delay(30)
 
-            // 2. วาดข้อความลงบน Canvas จำลองขนาด 64x20
+            // 2. เรนเดอร์ข้อความลงบนผืนผ้าใบขนาด 64x20 พิกเซล
             val bitmap = Bitmap.createBitmap(panelWidth, panelHeight, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             canvas.drawColor(android.graphics.Color.BLACK)
@@ -369,11 +367,11 @@ class MainActivity : ComponentActivity() {
             val yPos = (panelHeight / 2f) - ((paint.descent() + paint.ascent()) / 2f)
             canvas.drawText(text, xPos, yPos, paint)
 
-            // 3. แปลงเป็น RGB565 และประกอบแพ็กเก็ตส่งจอ
+            // 3. แปลงชุดสีเป็น RGB565 และประกอบแพ็กเก็ตข้อมูล
             val pixelData = convertBitmapToRgb565(bitmap)
             val fullPacket = buildPixelPacket(pixelData)
 
-            writeChunkedData(gatt, ch, fullPacket, showToast = true, successMessage = "ส่งข้อความ \"$text\" ขึ้นจอสำเร็จ!")
+            writeChunkedData(gatt, ch, fullPacket, showToast = true, successMessage = "ส่งข้อความ \"$text\" สำเร็จ")
         }
     }
 
@@ -418,7 +416,7 @@ class MainActivity : ComponentActivity() {
         ch: BluetoothGattCharacteristic,
         data: ByteArray,
         showToast: Boolean = false,
-        successMessage: String = "ส่งข้อมูลสำเร็จ!"
+        successMessage: String = "ส่งข้อมูลสำเร็จ"
     ) {
         bleWriteMutex.withLock {
             val chunkSize = 20
@@ -498,7 +496,6 @@ fun MainScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // หัวข้อแอป
         item {
             Text(
                 text = "LED Studio TR2310 (iPixel Color)",
@@ -508,7 +505,6 @@ fun MainScreen(
             )
         }
 
-        // การ์ดสถานะและการเชื่อมต่อ
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
@@ -544,7 +540,6 @@ fun MainScreen(
             }
         }
 
-        // แผงควบคุมฮาร์ดแวร์และล้างจอ (Diagnostic Controls)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF262626)),
@@ -553,7 +548,7 @@ fun MainScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "แผงควบคุมฮาร์ดแวร์ (แก้ปัญหาภาพค้างจากแอปเดิม)",
+                        text = "แผงควบคุมระบบ (การจัดการข้อมูลค้างในหน่วยความจำ)",
                         fontWeight = FontWeight.Bold,
                         color = Color.Yellow,
                         fontSize = 15.sp
@@ -571,7 +566,7 @@ fun MainScreen(
                             shape = RoundedCornerShape(8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
                         ) {
-                            Text("ล้างหน้าจอ / หยุดโปรแกรมเดิม", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("ล้างหน้าจอ / ระงับโปรแกรมเดิม", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
 
                         Button(
@@ -580,7 +575,7 @@ fun MainScreen(
                             shape = RoundedCornerShape(8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7B1FA2))
                         ) {
-                            Text("ยิงลายทดสอบพิกเซล", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("ส่งรูปแบบทดสอบพิกเซล", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
 
@@ -595,7 +590,7 @@ fun MainScreen(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text("เปิดไฟจอ (ON)", color = Color.Green, fontWeight = FontWeight.Bold)
+                            Text("เปิดจอแสดงผล (ON)", color = Color.Green, fontWeight = FontWeight.Bold)
                         }
 
                         OutlinedButton(
@@ -603,14 +598,13 @@ fun MainScreen(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text("ปิดไฟจอ (OFF)", color = Color.Red, fontWeight = FontWeight.Bold)
+                            Text("ปิดจอแสดงผล (OFF)", color = Color.Red, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
 
-        // กล่องส่งข้อความ
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
@@ -619,7 +613,7 @@ fun MainScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "ส่งข้อความขึ้นหน้าจอ LED (รองรับไทยและอังกฤษ)",
+                        text = "ส่งข้อความแสดงผล (รองรับภาษาไทยและภาษาอังกฤษ)",
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
@@ -629,7 +623,7 @@ fun MainScreen(
                         value = textInput,
                         onValueChange = { textInput = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("พิมพ์ข้อความที่ต้องการ...") },
+                        placeholder = { Text("ระบุข้อความที่ต้องการ...") },
                         singleLine = true
                     )
 
@@ -663,13 +657,12 @@ fun MainScreen(
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853))
                     ) {
-                        Text("ส่งข้อความขึ้นหน้าจอ (iPixel Mode)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("ส่งข้อมูลไปยังหน้าจอ (iPixel Mode)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }
         }
 
-        // คลังข้อความด่วน (Presets)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
@@ -678,7 +671,7 @@ fun MainScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "คลังข้อความตัวอย่างด่วน (คลิกเพื่อส่งทันที)",
+                        text = "ชุดข้อความมาตรฐานสำหรับการทดสอบ",
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )

@@ -13,6 +13,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -43,7 +47,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.nio.charset.Charset
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
@@ -52,18 +55,22 @@ class MainActivity : ComponentActivity() {
     private var bluetoothGatt: BluetoothGatt? = null
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
 
-    // สถานะ UI ผ่าน Compose State
+    // สถานะ UI ผ่าน Jetpack Compose State
     private var connectionStatus by mutableStateOf("กำลังรอเชื่อมต่อ...")
     private var connectedDeviceName by mutableStateOf("ยังไม่ได้เชื่อมต่อ")
     private var connectedUuid by mutableStateOf("-")
     private var isConnected by mutableStateOf(false)
 
-    // กลไกป้องกันชนกันของแพ็กเก็ตบลูทูธ
+    // มิวเท็กซ์ป้องกันแพ็กเก็ตชนกันในการส่งผ่าน BLE
     private val bleWriteMutex = Mutex()
 
-    // UUID มาตรฐานของชิป iPixel Color / TR2310
+    // UUID มาตรฐานของชิปบอร์ด iPixel Color (Shenzhen Heaton / TR2310)
     private val targetServiceUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb")
     private val targetCharUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb")
+
+    // ขนาดของแผงไฟ LED
+    private val panelWidth = 64
+    private val panelHeight = 20
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -95,8 +102,8 @@ class MainActivity : ComponentActivity() {
                         connectedUuid = connectedUuid,
                         isConnected = isConnected,
                         onReconnect = { checkPermissionsAndScan() },
-                        onSendText = { text, colorIndex ->
-                            sendTextToLedPanel(text, colorIndex)
+                        onSendText = { text, colorArgb ->
+                            sendTextAsPixelData(text, colorArgb)
                         }
                     )
                 }
@@ -133,7 +140,7 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        connectionStatus = "กำลังค้นหาแผงไฟ LED (LED_BLE)..."
+        connectionStatus = "กำลังค้นหาแผงไฟ iPixel Color (LED_BLE)..."
         val scanner = bluetoothAdapter!!.bluetoothLeScanner
         if (scanner == null) {
             connectionStatus = "ไม่สามารถเริ่มต้นระบบสแกน BLE ได้"
@@ -168,8 +175,8 @@ class MainActivity : ComponentActivity() {
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     isConnected = true
                     connectionStatus = "เชื่อมต่อสำเร็จแล้ว กำลังจับคู่ช่องสัญญาณ..."
-                    
-                    // แก้ปัญหา Code: 2 ด้วยการหน่วงเวลา 500ms ก่อนเรียก discoverServices
+
+                    // หน่วงเวลา 500ms เพื่อป้องกัน GATT Code: 2
                     CoroutineScope(Dispatchers.IO).launch {
                         delay(500)
                         gatt?.discoverServices()
@@ -207,10 +214,13 @@ class MainActivity : ComponentActivity() {
                     if (foundChar != null) {
                         writeCharacteristic = foundChar
                         connectedUuid = foundChar.uuid.toString()
-                        connectionStatus = "พร้อมส่งข้อความและคำสั่ง (พร้อมใช้งาน)"
-                        
-                        // ขอปรับ MTU เป็น 512 เพื่อความเร็วในการส่งข้อมูล
+                        connectionStatus = "พร้อมส่งข้อมูล (iPixel Color Active)"
+
+                        // ขอขยาย MTU เพื่อเพิ่มความเร็วส่งพิกเซล
                         gatt.requestMtu(512)
+
+                        // ส่งแพ็กเก็ต Handshake/Sync Time ปลุกบอร์ดตามสเปก iPixel
+                        sendHandshakePacket(gatt, foundChar)
                     } else {
                         connectionStatus = "เชื่อมต่อสำเร็จ แต่ไม่พบช่องสัญญาณเขียนข้อมูล"
                     }
@@ -221,8 +231,20 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    // ระบบประกอบ Packet และส่งไปยังบอร์ด TR2310
-    private fun sendTextToLedPanel(text: String, colorIndex: Int) {
+    // แพ็กเก็ตปลุกหน้าจอของ iPixel Color (Opcode 0x0180 / Set Active)
+    private fun sendHandshakePacket(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic) {
+        CoroutineScope(Dispatchers.IO).launch {
+            val initPacket = byteArrayOf(
+                0x05, 0x00,             // Length: 5 bytes
+                0x01, 0x80.toByte(),    // Command: Handshake / Keepalive
+                0x01                    // Active Screen flag
+            )
+            writeChunkedData(gatt, ch, initPacket)
+        }
+    }
+
+    // แปลงข้อความตัวอักษรเป็นพิกเซล Bitmap ขนาด 64x20 และสร้างแพ็กเก็ต iPixel Color
+    private fun sendTextAsPixelData(text: String, colorArgb: Int) {
         val gatt = bluetoothGatt
         val ch = writeCharacteristic
         if (gatt == null || ch == null) {
@@ -231,28 +253,64 @@ class MainActivity : ComponentActivity() {
         }
 
         CoroutineScope(Dispatchers.IO).launch {
-            val textBytes = text.toByteArray(Charset.forName("GBK"))
-            val payloadLen = textBytes.size + 4
-            val packet = ByteArray(payloadLen + 4)
+            // 1. วาดข้อความลงบน Bitmap จำลองขนาด 64x20 พิกเซล
+            val bitmap = Bitmap.createBitmap(panelWidth, panelHeight, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(android.graphics.Color.BLACK)
 
-            // Header ของโปรโตคอล iPixel Color / TR2310
-            packet[0] = 0xAA.toByte()
-            packet[1] = (payloadLen and 0xFF).toByte()
-            packet[2] = 0x01.toByte() // Text Command
-            packet[3] = 0x01.toByte() // Animation: Left Scroll
-            packet[4] = 0x03.toByte() // Speed: Medium
-            packet[5] = (colorIndex and 0xFF).toByte()
-
-            System.arraycopy(textBytes, 0, packet, 6, textBytes.size)
-
-            var checksum = 0
-            for (i in 1 until packet.size - 2) {
-                checksum += packet[i].toInt() and 0xFF
+            val paint = Paint().apply {
+                color = colorArgb
+                textSize = 16f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                isAntiAlias = false // Pixel art คมชัด
+                textAlign = Paint.Align.CENTER
             }
-            packet[packet.size - 2] = (checksum and 0xFF).toByte()
-            packet[packet.size - 1] = 0x55.toByte()
 
-            writeChunkedData(gatt, ch, packet)
+            // คำนวณตำแหน่งกึ่งกลางแผงไฟ
+            val xPos = panelWidth / 2f
+            val yPos = (panelHeight / 2f) - ((paint.descent() + paint.ascent()) / 2f)
+            canvas.drawText(text, xPos, yPos, paint)
+
+            // 2. แปลง Bitmap เป็นข้อมูลพิกเซล RGB565 (2 ไบต์ต่อ 1 จุด LED)
+            val pixelData = ByteArray(panelWidth * panelHeight * 2)
+            var idx = 0
+            for (y in 0 until panelHeight) {
+                for (x in 0 until panelWidth) {
+                    val p = bitmap.getPixel(x, y)
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val b = p and 0xFF
+
+                    // เข้ารหัสแบบ RGB565 Little-Endian
+                    val rgb565 = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b shr 3)
+                    pixelData[idx++] = (rgb565 and 0xFF).toByte()
+                    pixelData[idx++] = ((rgb565 shr 8) and 0xFF).toByte()
+                }
+            }
+
+            // 3. ประกอบแพ็กเก็ตโครงสร้าง iPixel Color DIY Frame (Opcode 0x02, 0x00)
+            val totalPayloadLen = pixelData.size + 4
+            val fullPacket = ByteArray(totalPayloadLen + 4)
+
+            // Header: ความยาว 2 ไบต์ (Little Endian)
+            fullPacket[0] = (totalPayloadLen and 0xFF).toByte()
+            fullPacket = ((totalPayloadLen shr 8) and 0xFF).toByte()
+
+            // Opcode สำหรับส่ง DIY Pixel Frame ไปยังจอ
+            fullPacket = 0x02.toByte()
+            fullPacket = 0x00.toByte()
+
+            // แอตทริบิวต์หน้าจอ: กว้าง 64, สูง 20
+            fullPacket = panelWidth.toByte()
+            fullPacket = panelHeight.toByte()
+            fullPacket = 0x01.toByte() // Animation mode: Static / Display
+            fullPacket = 0x00.toByte()
+
+            // บรรจุข้อมูลพิกเซลลงในแพ็กเก็ต
+            System.arraycopy(pixelData, 0, fullPacket, 8, pixelData.size)
+
+            // ส่งข้อมูลผ่านระบบ Chunk
+            writeChunkedData(gatt, ch, fullPacket)
         }
     }
 
@@ -283,11 +341,11 @@ class MainActivity : ComponentActivity() {
                 gatt.writeCharacteristic(ch)
 
                 offset += length
-                delay(25) // หน่วงเวลาเพื่อป้องกันชิปประมวลผลไม่ทัน
+                delay(15) // จังหวะการส่งที่เสถียรสำหรับชิป iPixel Color
             }
 
             CoroutineScope(Dispatchers.Main).launch {
-                Toast.makeText(this@MainActivity, "ส่งข้อมูลไปยังหน้าจอสำเร็จ!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "ส่งข้อมูลขึ้นจอ iPixel สำเร็จ!", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -310,24 +368,24 @@ fun MainScreen(
     onSendText: (String, Int) -> Unit
 ) {
     var textInput by remember { mutableStateOf("HELLO LED") }
-    var selectedColorIndex by remember { mutableStateOf(1) } // 1: แดง, 2: เขียว, 3: น้ำเงิน, 4: เหลือง, 5: ฟ้า, 6: ม่วง, 7: ขาว
+    var selectedColorArgb by remember { mutableStateOf(android.graphics.Color.RED) }
     var selectedCategory by remember { mutableStateOf("ต้อนรับ") }
 
     val colors = listOf(
-        Pair("แดง", Color.Red),
-        Pair("เขียว", Color.Green),
-        Pair("น้ำเงิน", Color.Blue),
-        Pair("เหลือง", Color.Yellow),
-        Pair("ฟ้า", Color.Cyan),
-        Pair("ม่วง", Color.Magenta),
-        Pair("ขาว", Color.White)
+        Pair("แดง", android.graphics.Color.RED),
+        Pair("เขียว", android.graphics.Color.GREEN),
+        Pair("น้ำเงิน", android.graphics.Color.BLUE),
+        Pair("เหลือง", android.graphics.Color.YELLOW),
+        Pair("ฟ้า", android.graphics.Color.CYAN),
+        Pair("ม่วง", android.graphics.Color.MAGENTA),
+        Pair("ขาว", android.graphics.Color.WHITE)
     )
 
     val sampleMessages = mapOf(
-        "ต้อนรับ" to listOf("WELCOME", "HELLO LED", "VIP GUEST", "OPEN NOW", "THANK YOU"),
-        "ยานยนต์" to listOf("HONDA RACING", "TOYOTA GAZOO", "YAMAHA REV", "KAWASAKI NINJA", "TURBO BOOST"),
-        "จราจร" to listOf("SLOW DOWN", "STOP HERE", "KEEP DISTANCE", "CAUTION", "PLEASE PASS"),
-        "เทศกาล" to listOf("HAPPY NEW YEAR", "MERRY X MAS", "PARTY NIGHT", "BIG SALE", "COUNTDOWN")
+        "ต้อนรับ" to listOf("WELCOME", "HELLO LED", "VIP GUEST", "OPEN NOW", "ยินดีต้อนรับ"),
+        "ยานยนต์" to listOf("HONDA", "TOYOTA", "YAMAHA", "KAWASAKI", "TURBO"),
+        "จราจร" to listOf("SLOW DOWN", "STOP", "CAUTION", "ระวังทางแยก", "ลดความเร็ว"),
+        "เทศกาล" to listOf("HAPPY NEW YEAR", "MERRY XMAS", "PARTY", "BIG SALE", "สวัสดีปีใหม่")
     )
 
     LazyColumn(
@@ -339,7 +397,7 @@ fun MainScreen(
         // หัวข้อแอป
         item {
             Text(
-                text = "LED Studio TR2310 (64x20)",
+                text = "LED Studio TR2310 (iPixel Color)",
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White
@@ -403,7 +461,7 @@ fun MainScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "ส่งข้อความขึ้นหน้าจอ LED",
+                        text = "ส่งข้อความขึ้นหน้าจอ LED (รองรับไทยและอังกฤษ)",
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
@@ -413,7 +471,7 @@ fun MainScreen(
                         value = textInput,
                         onValueChange = { textInput = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("พิมพ์ข้อความภาษาอังกฤษ...") },
+                        placeholder = { Text("พิมพ์ข้อความที่ต้องการ...") },
                         singleLine = true
                     )
 
@@ -425,30 +483,29 @@ fun MainScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        colors.forEachIndexed { index, pair ->
-                            val colorCode = index + 1
+                        colors.forEach { pair ->
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .background(pair.second, CircleShape)
+                                    .background(Color(pair.second), CircleShape)
                                     .border(
-                                        width = if (selectedColorIndex == colorCode) 3.dp else 1.dp,
-                                        color = if (selectedColorIndex == colorCode) Color.White else Color.Transparent,
+                                        width = if (selectedColorArgb == pair.second) 3.dp else 1.dp,
+                                        color = if (selectedColorArgb == pair.second) Color.White else Color.Transparent,
                                         shape = CircleShape
                                     )
-                                    .clickable { selectedColorIndex = colorCode }
+                                    .clickable { selectedColorArgb = pair.second }
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
-                        onClick = { onSendText(textInput, selectedColorIndex) },
+                        onClick = { onSendText(textInput, selectedColorArgb) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853))
                     ) {
-                        Text("ส่งข้อความ (ตัวอักษรวิ่ง)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("ส่งข้อความขึ้นหน้าจอ (iPixel Mode)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }
@@ -492,7 +549,7 @@ fun MainScreen(
                             OutlinedButton(
                                 onClick = {
                                     textInput = sampleText
-                                    onSendText(sampleText, selectedColorIndex)
+                                    onSendText(sampleText, selectedColorArgb)
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(8.dp)

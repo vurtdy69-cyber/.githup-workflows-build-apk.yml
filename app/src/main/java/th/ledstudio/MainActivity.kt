@@ -1,750 +1,927 @@
+
 package th.ledstudio
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothGatt
-import android.bluetooth.BluetoothGattCallback
-import android.bluetooth.BluetoothGattCharacteristic
-import android.bluetooth.BluetoothGattDescriptor
-import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
-import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanResult
+import android.bluetooth.*
+import android.bluetooth.le.*
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
+private val SERVICE_TARGET = UUID.fromString(
+    "0000fa02-0000-1000-8000-00805f9b34fb"
+)
+private val CCCD = UUID.fromString(
+    "00002902-0000-1000-8000-00805f9b34fb"
+)
+
+private const val PANEL_WIDTH = 64
+private const val PANEL_HEIGHT = 20
+
 class MainActivity : ComponentActivity() {
 
-    private var bluetoothAdapter: BluetoothAdapter? = null
-    private var bluetoothGatt: BluetoothGatt? = null
-    private var writeCharacteristic: BluetoothGattCharacteristic? = null
+    private var adapter: BluetoothAdapter? = null
+    private var gatt: BluetoothGatt? = null
+    private var writeChar: BluetoothGattCharacteristic? = null
+    private var scanCallback: ScanCallback? = null
 
-    // UI States
-    private var connectionStatus by mutableStateOf("กำลังรอเชื่อมต่อ...")
-    private var connectedDeviceName by mutableStateOf("ยังไม่ได้เชื่อมต่อ")
-    private var connectedUuid by mutableStateOf("-")
-    private var isConnected by mutableStateOf(false)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writeMutex = Mutex()
 
-    private val bleWriteMutex = Mutex()
+    private var connectionStatus by mutableStateOf("ยังไม่ได้เชื่อมต่อ")
+    private var deviceName by mutableStateOf("ไม่มีอุปกรณ์")
+    private var connected by mutableStateOf(false)
 
-    // UUIDs สำหรับ iPixel Color (Shenzhen Heaton TR2310)
-    private val targetServiceUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb")
-    private val targetCharUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb")
-    private val cccdUuid = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
-
-    private val panelWidth = 64
-    private val panelHeight = 20
-
-    private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        if (permissions.entries.all { it.value }) {
-            startBleScan()
-        } else {
-            connectionStatus = "ไม่ได้รับสิทธิ์บลูทูธ"
-            Toast.makeText(this, "กรุณาให้สิทธิ์การใช้งานบลูทูธเพื่อค้นหาแผงไฟ", Toast.LENGTH_LONG).show()
+    private val permissionLauncher =
+        registerForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) { result ->
+            if (result.values.all { it }) {
+                startScan()
+            } else {
+                connectionStatus = "กรุณาอนุญาต Bluetooth"
+            }
         }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-        bluetoothAdapter = bluetoothManager.adapter
+        val manager =
+            getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+
+        adapter = manager.adapter
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF121212)
+                    color = Color(0xFF141416)
                 ) {
-                    MainScreen(
-                        connectionStatus = connectionStatus,
-                        connectedDeviceName = connectedDeviceName,
-                        connectedUuid = connectedUuid,
-                        isConnected = isConnected,
-                        onReconnect = { checkPermissionsAndScan() },
-                        onSendTextDirect = { text, colorArgb ->
-                            sendTextDualMode(text, colorArgb)
+                    LEDStudioApp(
+                        status = connectionStatus,
+                        device = deviceName,
+                        connected = connected,
+                        onConnect = { checkPermissions() },
+                        onSendText = { text, color, direction, speed ->
+                            sendText(text, color, direction, speed)
                         },
-                        onClearScreen = {
-                            sendClearAndStopCommand()
+                        onSendPreset = { text, color ->
+                            sendGraphic(text, color)
                         },
-                        onSetPower = { isOn ->
-                            sendPowerCommand(isOn)
-                        },
-                        onTestPattern = {
-                            sendDiagnosticPattern()
-                        }
+                        onPower = { sendPower(it) },
+                        onClear = { sendClear() }
                     )
                 }
             }
         }
 
-        checkPermissionsAndScan()
+        checkPermissions()
     }
 
-    private fun checkPermissionsAndScan() {
-        val permissions = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            permissions.add(Manifest.permission.BLUETOOTH_SCAN)
-            permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
+    private fun checkPermissions() {
+        val permissions = if (Build.VERSION.SDK_INT >= 31) {
+            arrayOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT
+            )
         } else {
-            permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
-        val needed = permissions.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        val missing = permissions.filter {
+            ContextCompat.checkSelfPermission(
+                this, it
+            ) != PackageManager.PERMISSION_GRANTED
         }
 
-        if (needed.isEmpty()) {
-            startBleScan()
+        if (missing.isEmpty()) {
+            startScan()
         } else {
-            permissionLauncher.launch(needed.toTypedArray())
+            permissionLauncher.launch(missing.toTypedArray())
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun startBleScan() {
-        if (bluetoothAdapter == null || !bluetoothAdapter!!.isEnabled) {
-            connectionStatus = "กรุณาเปิดบลูทูธบนอุปกรณ์ของคุณ"
+    private fun startScan() {
+        val bt = adapter
+
+        if (bt == null || !bt.isEnabled) {
+            connectionStatus = "กรุณาเปิด Bluetooth"
             return
         }
 
-        connectionStatus = "กำลังค้นหาแผงไฟ iPixel Color (LED_BLE)..."
-        val scanner = bluetoothAdapter!!.bluetoothLeScanner
-        if (scanner == null) {
-            connectionStatus = "ไม่สามารถเริ่มต้นระบบสแกน BLE ได้"
+        if (connected) {
+            connectionStatus = "เชื่อมต่ออยู่แล้ว"
             return
         }
 
-        scanner.startScan(object : ScanCallback() {
-            override fun onScanResult(callbackType: Int, result: ScanResult?) {
-                result?.device?.let { device ->
-                    val name = device.name ?: ""
-                    if (name.contains("LED", ignoreCase = true) || name.contains("BLE", ignoreCase = true)) {
-                        scanner.stopScan(this)
-                        connectToDevice(device)
-                    }
+        val scanner = bt.bluetoothLeScanner ?: run {
+            connectionStatus = "ไม่พบ BLE Scanner"
+            return
+        }
+
+        scanCallback?.let {
+            scanner.stopScan(it)
+        }
+
+        connectionStatus = "กำลังค้นหาแผงไฟ..."
+        scanCallback = object : ScanCallback() {
+
+            override fun onScanResult(
+                callbackType: Int,
+                result: ScanResult
+            ) {
+                val device = result.device
+                val name = result.scanRecord?.deviceName
+                    ?: device.name
+                    ?: ""
+
+                if (
+                    name.contains("LED", true) ||
+                    name.contains("BLE", true) ||
+                    name.contains("iPixel", true)
+                ) {
+                    scanner.stopScan(this)
+                    connectDevice(device, name)
                 }
             }
 
             override fun onScanFailed(errorCode: Int) {
-                connectionStatus = "สแกนล้มเหลว (Code: $errorCode)"
+                connectionStatus = "สแกนไม่สำเร็จ: $errorCode"
             }
-        })
+        }
+
+        scanner.startScan(scanCallback)
+
+        scope.launch {
+            delay(15000)
+
+            withContext(Dispatchers.Main) {
+                if (!connected && connectionStatus == "กำลังค้นหาแผงไฟ...") {
+                    stopScan()
+                    connectionStatus = "ไม่พบแผงไฟ กรุณาลองใหม่"
+                }
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
-    private fun connectToDevice(device: BluetoothDevice) {
-        connectionStatus = "กำลังเชื่อมต่อ: ${device.name ?: device.address}..."
-        connectedDeviceName = device.name ?: device.address
+    private fun stopScan() {
+        val callback = scanCallback ?: return
+        adapter?.bluetoothLeScanner?.stopScan(callback)
+        scanCallback = null
+    }
 
-        bluetoothGatt?.close()
-        bluetoothGatt = device.connectGatt(this, false, object : BluetoothGattCallback() {
-            override fun onConnectionStateChange(gatt: BluetoothGatt?, status: Int, newState: Int) {
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    isConnected = true
-                    connectionStatus = "เชื่อมต่อสำเร็จ กำลังจับคู่ช่องสัญญาณ..."
+    @SuppressLint("MissingPermission")
+    private fun connectDevice(
+        device: BluetoothDevice,
+        name: String
+    ) {
+        scope.launch(Dispatchers.Main) {
+            connectionStatus = "กำลังเชื่อมต่อ..."
+            deviceName = name.ifBlank { device.address }
+            connected = false
 
-                    CoroutineScope(Dispatchers.IO).launch {
-                        delay(600)
-                        gatt?.discoverServices()
+            gatt?.close()
+            gatt = null
+            writeChar = null
+
+            gatt = device.connectGatt(
+                this@MainActivity,
+                false,
+                object : BluetoothGattCallback() {
+
+                    override fun onConnectionStateChange(
+                        g: BluetoothGatt,
+                        status: Int,
+                        newState: Int
+                    ) {
+                        if (
+                            status == BluetoothGatt.GATT_SUCCESS &&
+                            newState == BluetoothProfile.STATE_CONNECTED
+                        ) {
+                            connected = true
+                            connectionStatus = "เชื่อมต่อแล้ว กำลังค้นหาบริการ"
+                            g.discoverServices()
+
+                        } else if (
+                            newState == BluetoothProfile.STATE_DISCONNECTED
+                        ) {
+                            connected = false
+                            writeChar = null
+                            connectionStatus = "ตัดการเชื่อมต่อ"
+                            deviceName = "ไม่มีอุปกรณ์"
+                            g.close()
+                        } else if (status != BluetoothGatt.GATT_SUCCESS) {
+                            connected = false
+                            connectionStatus = "เชื่อมต่อล้มเหลว: $status"
+                            g.close()
+                        }
                     }
-                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    isConnected = false
-                    writeCharacteristic = null
-                    connectionStatus = "ตัดการเชื่อมต่อแล้ว"
-                    connectedUuid = "-"
-                }
-            }
 
-            override fun onServicesDiscovered(gatt: BluetoothGatt?, status: Int) {
-                if (status == BluetoothGatt.GATT_SUCCESS && gatt != null) {
-                    var foundChar: BluetoothGattCharacteristic? = null
+                    override fun onServicesDiscovered(
+                        g: BluetoothGatt,
+                        status: Int
+                    ) {
+                        if (status != BluetoothGatt.GATT_SUCCESS) {
+                            connectionStatus = "ค้นหาบริการไม่สำเร็จ"
+                            return
+                        }
 
-                    for (service in gatt.services) {
-                        for (characteristic in service.characteristics) {
-                            val props = characteristic.properties
-                            val canWrite = (props and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) ||
-                                           (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
-                            if (canWrite) {
-                                if (characteristic.uuid == targetCharUuid || service.uuid == targetServiceUuid) {
-                                    foundChar = characteristic
+                        var found: BluetoothGattCharacteristic? = null
+
+                        for (service in g.services) {
+                            val ch = service.getCharacteristic(SERVICE_TARGET)
+                            if (ch != null) {
+                                val p = ch.properties
+                                if (
+                                    (p and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
+                                    (p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                                ) {
+                                    found = ch
                                     break
-                                }
-                                if (foundChar == null) {
-                                    foundChar = characteristic
                                 }
                             }
                         }
-                        if (foundChar?.uuid == targetCharUuid) break
+
+                        if (found == null) {
+                            writeChar = null
+                            connectionStatus = "ไม่พบช่องเขียน UUID FA02"
+                            return
+                        }
+
+                        writeChar = found
+                        connectionStatus = "พร้อมใช้งาน iPixel Color"
+
+                        g.requestMtu(512)
+                        sendPower(true)
                     }
 
-                    if (foundChar != null) {
-                        writeCharacteristic = foundChar
-                        connectedUuid = foundChar.uuid.toString()
-                        connectionStatus = "พร้อมส่งข้อมูล (iPixel Color Active)"
-
-                        gatt.requestMtu(512)
-
-                        // เปิด Notification บน characteristic หากรองรับ
-                        enableNotificationIfSupported(gatt, foundChar)
-
-                        // ส่งลำดับคำสั่งปลุกหน้าจอและ Handshake
-                        sendInitializationSequence(gatt, foundChar)
-                    } else {
-                        connectionStatus = "เชื่อมต่อสำเร็จ แต่ไม่พบช่องสัญญาณเขียนข้อมูล"
+                    override fun onMtuChanged(
+                        g: BluetoothGatt,
+                        mtu: Int,
+                        status: Int
+                    ) {
+                        if (status == BluetoothGatt.GATT_SUCCESS) {
+                            connectionStatus = "เชื่อมต่อแล้ว MTU $mtu"
+                        }
                     }
-                } else {
-                    connectionStatus = "ค้นหาล้มเหลว (Code: $status)"
-                }
-            }
-        })
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun enableNotificationIfSupported(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic) {
-        val props = ch.properties
-        if ((props and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
-            gatt.setCharacteristicNotification(ch, true)
-            val descriptor = ch.getDescriptor(cccdUuid)
-            if (descriptor != null) {
-                descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                gatt.writeDescriptor(descriptor)
-            }
+                },
+                BluetoothDevice.TRANSPORT_LE
+            )
         }
     }
 
-    // คำสั่ง Handshake และเปิดจอ
-    private fun sendInitializationSequence(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic) {
-        CoroutineScope(Dispatchers.IO).launch {
-            // 1. Handshake & Set Time (0x0180)
-            val handshakePacket = byteArrayOf(0x05, 0x00, 0x01, 0x80.toByte(), 0x01)
-            writeChunkedData(gatt, ch, handshakePacket)
-            delay(60)
+    private fun sendPower(on: Boolean) {
+        val packet = byteArrayOf(
+            0x05, 0x00, 0x01, 0x07,
+            if (on) 0x01 else 0x00
+        )
+        sendPacket(packet, if (on) "เปิดหน้าจอแล้ว" else "ปิดหน้าจอแล้ว")
+    }
 
-            // 2. Power ON Display (0x0107, 0x01)
-            val powerOnPacket = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
-            writeChunkedData(gatt, ch, powerOnPacket)
-            delay(60)
+    private fun sendClear() {
+        val g = gatt ?: return
+        val ch = writeChar ?: return
 
-            // 3. Set Brightness 100% (0x8004, 0x64)
-            val brightnessPacket = byteArrayOf(0x05, 0x00, 0x80.toByte(), 0x04, 0x64)
-            writeChunkedData(gatt, ch, brightnessPacket)
-            delay(60)
+        scope.launch {
+            writeData(
+                g, ch,
+                byteArrayOf(0x06, 0x00, 0x02, 0x01, 0x00, 0x00)
+            )
+            delay(50)
 
-            // 4. Force Switch to DIY Mode (0x0201)
-            val diyModePacket = byteArrayOf(0x05, 0x00, 0x02, 0x01, 0x01)
-            writeChunkedData(gatt, ch, diyModePacket)
+            val black = ByteArray(PANEL_WIDTH * PANEL_HEIGHT * 2)
+            writeData(g, ch, buildPixelPacket(black))
+
+            showToast("ส่งคำสั่งล้างหน้าจอแล้ว")
         }
     }
 
-    // สั่งเปิด/ปิดหน้าจอ
-    private fun sendPowerCommand(turnOn: Boolean) {
-        val gatt = bluetoothGatt ?: return
-        val ch = writeCharacteristic ?: return
-        CoroutineScope(Dispatchers.IO).launch {
-            val stateByte = if (turnOn) 0x01.toByte() else 0x00.toByte()
-            val powerPacket = byteArrayOf(0x05, 0x00, 0x01, 0x07, stateByte)
-            writeChunkedData(gatt, ch, powerPacket, showToast = true, successMessage = if (turnOn) "สั่งเปิดหน้าจอแล้ว" else "สั่งปิดหน้าจอแล้ว")
-        }
-    }
+    private fun sendPacket(
+        packet: ByteArray,
+        message: String
+    ) {
+        val g = gatt
+        val ch = writeChar
 
-    // ล้างหน้าจอและตัดการวนซ้ำของแอปเดิม
-    private fun sendClearAndStopCommand() {
-        val gatt = bluetoothGatt ?: return
-        val ch = writeCharacteristic ?: return
-
-        CoroutineScope(Dispatchers.IO).launch {
-            // คำสั่งตัด Loop เดิม (Opcode: 0x02, 0x01, 0x00)
-            val stopLoopPacket = byteArrayOf(0x05, 0x00, 0x02, 0x01, 0x00)
-            writeChunkedData(gatt, ch, stopLoopPacket)
-            delay(40)
-
-            // คำสั่งล้างข้อความ Text Buffer (Native Clear)
-            val clearTextPacket = byteArrayOf(0x06, 0x00, 0x02, 0x02, 0x00, 0x00)
-            writeChunkedData(gatt, ch, clearTextPacket)
-            delay(40)
-
-            // ส่ง Frame พิกเซลสีดำล้วน 64x20
-            val blackPixelData = ByteArray(panelWidth * panelHeight * 2)
-            val clearFrame = buildPixelPacket(blackPixelData)
-            writeChunkedData(gatt, ch, clearFrame, showToast = true, successMessage = "ล้างหน้าจอและระงับโปรแกรมเดิมสำเร็จ")
-        }
-    }
-
-    // ส่งลวดลายทดสอบพิกเซล (Diagnostic Pattern)
-    private fun sendDiagnosticPattern() {
-        val gatt = bluetoothGatt ?: return
-        val ch = writeCharacteristic ?: return
-
-        CoroutineScope(Dispatchers.IO).launch {
-            val powerOn = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
-            writeChunkedData(gatt, ch, powerOn)
-            delay(40)
-
-            val testBitmap = Bitmap.createBitmap(panelWidth, panelHeight, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(testBitmap)
-            canvas.drawColor(android.graphics.Color.BLACK)
-
-            val paint = Paint().apply { strokeWidth = 1f }
-
-            for (x in 0 until panelWidth) {
-                for (y in 0 until panelHeight) {
-                    val color = when {
-                        x == 0 || x == panelWidth - 1 || y == 0 || y == panelHeight - 1 -> android.graphics.Color.RED
-                        x in 10..20 -> android.graphics.Color.GREEN
-                        x in 30..40 -> android.graphics.Color.BLUE
-                        x in 45..55 -> android.graphics.Color.YELLOW
-                        else -> android.graphics.Color.WHITE
-                    }
-                    paint.color = color
-                    canvas.drawPoint(x.toFloat(), y.toFloat(), paint)
-                }
-            }
-
-            val pixelData = convertBitmapToRgb565(testBitmap)
-            val fullPacket = buildPixelPacket(pixelData)
-            writeChunkedData(gatt, ch, fullPacket, showToast = true, successMessage = "ส่งลายทดสอบพิกเซลขึ้นจอแล้ว")
-        }
-    }
-
-    // ระบบส่งข้อมูลแบบ Dual-Mode (ส่งทั้ง Native Text Protocol และ Matrix Frame)
-    private fun sendTextDualMode(text: String, colorArgb: Int) {
-        val gatt = bluetoothGatt
-        val ch = writeCharacteristic
-        if (gatt == null || ch == null) {
-            Toast.makeText(this, "ยังไม่ได้เชื่อมต่อแผงไฟ หรือช่องสัญญาณไม่พร้อม", Toast.LENGTH_SHORT).show()
+        if (g == null || ch == null || !connected) {
+            showToast("กรุณาเชื่อมต่อแผงไฟก่อน")
             return
         }
 
-        CoroutineScope(Dispatchers.IO).launch {
-            // 1. รับประกันเปิดจอและตั้งความสว่าง 100%
-            val powerOn = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
-            writeChunkedData(gatt, ch, powerOn)
-            delay(40)
-
-            val r = ((colorArgb shr 16) and 0xFF).toByte()
-            val g = ((colorArgb shr 8) and 0xFF).toByte()
-            val b = (colorArgb and 0xFF).toByte()
-
-            // 2. ส่ง Native Text Command ของ iPixel Color (เพื่อปลุก Text Display Engine)
-            val textBytes = text.toByteArray(Charsets.UTF_8)
-            val nativePayloadLen = textBytes.size + 8
-            val nativeTextPacket = ByteArray(nativePayloadLen + 4)
-
-            nativeTextPacket[0] = (nativePayloadLen and 0xFF).toByte()
-            nativeTextPacket[1] = ((nativePayloadLen shr 8) and 0xFF).toByte()
-            nativeTextPacket[2] = 0x02.toByte() // Opcode Type Text
-            nativeTextPacket[3] = 0x02.toByte()
-            nativeTextPacket[4] = 0x01.toByte() // Display Mode: Scroll Left
-            nativeTextPacket[5] = 0x32.toByte() // Speed (50ms)
-            nativeTextPacket[6] = r
-            nativeTextPacket[7] = g
-            nativeTextPacket[8] = b
-            nativeTextPacket[9] = 0x00.toByte()
-            nativeTextPacket[10] = 0x00.toByte()
-            nativeTextPacket[11] = textBytes.size.toByte()
-            System.arraycopy(textBytes, 0, nativeTextPacket, 12, textBytes.size)
-
-            writeChunkedData(gatt, ch, nativeTextPacket)
-            delay(80)
-
-            // 3. เรนเดอร์ลง Canvas ขนาด 64x20 และส่งแบบ Matrix Frame เผื่อกรณีภาษาไทย
-            val bitmap = Bitmap.createBitmap(panelWidth, panelHeight, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            canvas.drawColor(android.graphics.Color.BLACK)
-
-            val paint = Paint().apply {
-                color = colorArgb
-                textSize = 14f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                isAntiAlias = false
-                textAlign = Paint.Align.CENTER
-            }
-
-            val xPos = panelWidth / 2f
-            val yPos = (panelHeight / 2f) - ((paint.descent() + paint.ascent()) / 2f)
-            canvas.drawText(text, xPos, yPos, paint)
-
-            val pixelData = convertBitmapToRgb565(bitmap)
-            val matrixPacket = buildPixelPacket(pixelData)
-
-            writeChunkedData(gatt, ch, matrixPacket, showToast = true, successMessage = "ส่งข้อมูล \"$text\" ขึ้นหน้าจอแล้ว")
+        scope.launch {
+            writeData(g, ch, packet)
+            showToast(message)
         }
     }
 
-    private fun convertBitmapToRgb565(bitmap: Bitmap): ByteArray {
-        val pixelData = ByteArray(panelWidth * panelHeight * 2)
-        var idx = 0
-        for (y in 0 until panelHeight) {
-            for (x in 0 until panelWidth) {
+    private fun sendText(
+        text: String,
+        color: Int,
+        direction: Int,
+        speed: Int
+    ) {
+        val g = gatt
+        val ch = writeChar
+
+        if (g == null || ch == null || !connected) {
+            showToast("กรุณาเชื่อมต่อแผงไฟก่อน")
+            return
+        }
+
+        if (text.isBlank()) {
+            showToast("กรุณากรอกข้อความ")
+            return
+        }
+
+        scope.launch {
+            try {
+                val bytes = text.toByteArray(Charsets.UTF_8)
+
+                if (bytes.size > 255) {
+                    showToast("ข้อความยาวเกินขนาดที่รองรับ")
+                    return@launch
+                }
+
+                val r = ((color shr 16) and 255).toByte()
+                val green = ((color shr 8) and 255).toByte()
+                val b = (color and 255).toByte()
+
+                val payloadLen = bytes.size + 8
+                val packet = ByteArray(payloadLen + 4)
+
+                packet[0] = (payloadLen and 255).toByte()
+                packet[1] = ((payloadLen shr 8) and 255).toByte()
+                packet[2] = 0
+                packet[3] = 1
+                packet[4] = direction.toByte()
+                packet[5] = speed.toByte()
+                packet[6] = r
+                packet[7] = green
+                packet[8] = b
+                packet[9] = 0
+                packet[10] = 0
+                packet[11] = bytes.size.toByte()
+
+                System.arraycopy(bytes, 0, packet, 12, bytes.size)
+
+                writeData(g, ch, packet)
+
+                // ส่งภาพสำรองสำหรับจอ Matrix 64x20
+                val bitmap = Bitmap.createBitmap(
+                    PANEL_WIDTH,
+                    PANEL_HEIGHT,
+                    Bitmap.Config.ARGB_8888
+                )
+
+                val canvas = Canvas(bitmap)
+                canvas.drawColor(android.graphics.Color.BLACK)
+
+                val paint = Paint().apply {
+                    this.color = color
+                    textSize = 14f
+                    isAntiAlias = false
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    textAlign = Paint.Align.CENTER
+                }
+
+                val y = PANEL_HEIGHT / 2f -
+                    (paint.ascent() + paint.descent()) / 2f
+
+                canvas.drawText(
+                    text,
+                    PANEL_WIDTH / 2f,
+                    y,
+                    paint
+                )
+
+                writeData(
+                    g, ch,
+                    buildPixelPacket(convertBitmap(bitmap))
+                )
+
+                showToast("ส่งข้อความแล้ว")
+            } catch (e: Exception) {
+                showToast("ส่งข้อมูลผิดพลาด: ${e.message}")
+            }
+        }
+    }
+
+    private fun sendGraphic(text: String, color: Int) {
+        val bitmap = Bitmap.createBitmap(
+            PANEL_WIDTH,
+            PANEL_HEIGHT,
+            Bitmap.Config.ARGB_8888
+        )
+
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(android.graphics.Color.BLACK)
+
+        val paint = Paint().apply {
+            this.color = color
+            textSize = 13f
+            isAntiAlias = false
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+
+        canvas.drawText(
+            text,
+            PANEL_WIDTH / 2f,
+            PANEL_HEIGHT / 2f -
+                (paint.ascent() + paint.descent()) / 2f,
+            paint
+        )
+
+        sendPacket(
+            buildPixelPacket(convertBitmap(bitmap)),
+            "ส่งภาพ $text แล้ว"
+        )
+    }
+
+    private fun convertBitmap(bitmap: Bitmap): ByteArray {
+        val data = ByteArray(PANEL_WIDTH * PANEL_HEIGHT * 2)
+        var index = 0
+
+        for (y in 0 until PANEL_HEIGHT) {
+            for (x in 0 until PANEL_WIDTH) {
                 val p = bitmap.getPixel(x, y)
-                val r = (p shr 16) and 0xFF
-                val g = (p shr 8) and 0xFF
-                val b = p and 0xFF
+                val r = (p shr 16) and 255
+                val g = (p shr 8) and 255
+                val b = p and 255
 
-                val rgb565 = ((r and 0xF8) shl 8) or ((g and 0xFC) shl 3) or (b shr 3)
-                pixelData[idx++] = (rgb565 and 0xFF).toByte()
-                pixelData[idx++] = ((rgb565 shr 8) and 0xFF).toByte()
+                val rgb565 =
+                    ((r and 0xF8) shl 8) or
+                    ((g and 0xFC) shl 3) or
+                    (b shr 3)
+
+                data[index++] = (rgb565 and 255).toByte()
+                data[index++] = ((rgb565 shr 8) and 255).toByte()
             }
         }
-        return pixelData
+
+        bitmap.recycle()
+        return data
     }
 
-    private fun buildPixelPacket(pixelData: ByteArray): ByteArray {
-        val totalPayloadLen = pixelData.size + 4
-        val fullPacket = ByteArray(totalPayloadLen + 4)
+    private fun buildPixelPacket(data: ByteArray): ByteArray {
+        require(data.size == PANEL_WIDTH * PANEL_HEIGHT * 2)
 
-        fullPacket[0] = (totalPayloadLen and 0xFF).toByte()
-        fullPacket[1] = ((totalPayloadLen shr 8) and 0xFF).toByte()
-        fullPacket[2] = 0x02.toByte()
-        fullPacket[3] = 0x00.toByte()
-        fullPacket[4] = panelWidth.toByte()
-        fullPacket[5] = panelHeight.toByte()
-        fullPacket[6] = 0x01.toByte()
-        fullPacket[7] = 0x00.toByte()
+        val length = data.size + 4
+        val packet = ByteArray(data.size + 8)
 
-        System.arraycopy(pixelData, 0, fullPacket, 8, pixelData.size)
-        return fullPacket
+        packet[0] = (length and 255).toByte()
+        packet[1] = ((length shr 8) and 255).toByte()
+        packet[2] = 0x02
+        packet[3] = 0x00
+        packet[4] = PANEL_WIDTH.toByte()
+        packet[5] = PANEL_HEIGHT.toByte()
+        packet[6] = 0x01
+        packet[7] = 0x00
+
+        System.arraycopy(data, 0, packet, 8, data.size)
+
+        return packet
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun writeChunkedData(
-        gatt: BluetoothGatt,
+    private suspend fun writeData(
+        g: BluetoothGatt,
         ch: BluetoothGattCharacteristic,
-        data: ByteArray,
-        showToast: Boolean = false,
-        successMessage: String = "ส่งข้อมูลสำเร็จ"
+        data: ByteArray
     ) {
-        bleWriteMutex.withLock {
-            val chunkSize = 20
-            var offset = 0
+        writeMutex.withLock {
+            val mtu = 20 // ใช้ขนาดอนุรักษ์นิยมเพื่อรองรับ BLE ทั่วไป
+            val noResponse =
+                (ch.properties and
+                BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
 
-            val hasNoResponse = (ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
-            val writeMode = if (hasNoResponse) {
+            val mode = if (noResponse) {
                 BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             } else {
                 BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             }
 
+            var offset = 0
+
             while (offset < data.size) {
-                val length = Math.min(chunkSize, data.size - offset)
-                val chunk = ByteArray(length)
-                System.arraycopy(data, offset, chunk, 0, length)
-
-                ch.value = chunk
-                ch.writeType = writeMode
-                gatt.writeCharacteristic(ch)
-
-                offset += length
-                delay(20) // ปรับเวลาเป็น 20ms เพื่อป้องกันบัฟเฟอร์ BLE ของชิปจีนล้น
-            }
-
-            if (showToast) {
-                CoroutineScope(Dispatchers.Main).launch {
-                    Toast.makeText(this@MainActivity, successMessage, Toast.LENGTH_SHORT).show()
+                if (!connected || gatt !== g) {
+                    throw IllegalStateException("Bluetooth disconnected")
                 }
+
+                val size = minOf(mtu, data.size - offset)
+                val chunk = data.copyOfRange(offset, offset + size)
+
+                val result = if (Build.VERSION.SDK_INT >= 33) {
+                    g.writeCharacteristic(ch, chunk, mode)
+                } else {
+                    @Suppress("DEPRECATION")
+                    ch.value = chunk
+                    @Suppress("DEPRECATION")
+                    ch.writeType = mode
+                    @Suppress("DEPRECATION")
+                    if (g.writeCharacteristic(ch)) {
+                        BluetoothStatusCodes.SUCCESS
+                    } else {
+                        BluetoothStatusCodes.ERROR_UNKNOWN
+                    }
+                }
+
+                if (result != BluetoothStatusCodes.SUCCESS) {
+                    throw IllegalStateException("BLE write error: $result")
+                }
+
+                offset += size
+                delay(if (noResponse) 25 else 50)
             }
+        }
+    }
+
+    private fun showToast(message: String) {
+        runOnUiThread {
+            Toast.makeText(
+                this,
+                message,
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
     override fun onDestroy() {
+        stopScan()
+        scope.cancel()
+        gatt?.disconnect()
+        gatt?.close()
+        gatt = null
+        writeChar = null
         super.onDestroy()
-        bluetoothGatt?.close()
-        bluetoothGatt = null
     }
 }
 
+// ---------------- APP UI ----------------
+
+private enum class Screen {
+    HOME, TEXT, GALLERY, REMOTE
+}
+
 @Composable
-fun MainScreen(
-    connectionStatus: String,
-    connectedDeviceName: String,
-    connectedUuid: String,
-    isConnected: Boolean,
-    onReconnect: () -> Unit,
-    onSendTextDirect: (String, Int) -> Unit,
-    onClearScreen: () -> Unit,
-    onSetPower: (Boolean) -> Unit,
-    onTestPattern: () -> Unit
+fun LEDStudioApp(
+    status: String,
+    device: String,
+    connected: Boolean,
+    onConnect: () -> Unit,
+    onSendText: (String, Int, Int, Int) -> Unit,
+    onSendPreset: (String, Int) -> Unit,
+    onPower: (Boolean) -> Unit,
+    onClear: () -> Unit
 ) {
-    var textInput by remember { mutableStateOf("HELLO LED") }
-    var selectedColorArgb by remember { mutableStateOf(android.graphics.Color.RED) }
-    var selectedCategory by remember { mutableStateOf("ต้อนรับ") }
+    var screen by remember { mutableStateOf(Screen.HOME) }
 
-    val colors = listOf(
-        Pair("แดง", android.graphics.Color.RED),
-        Pair("เขียว", android.graphics.Color.GREEN),
-        Pair("น้ำเงิน", android.graphics.Color.BLUE),
-        Pair("เหลือง", android.graphics.Color.YELLOW),
-        Pair("ฟ้า", android.graphics.Color.CYAN),
-        Pair("ม่วง", android.graphics.Color.MAGENTA),
-        Pair("ขาว", android.graphics.Color.WHITE)
-    )
-
-    val sampleMessages = mapOf(
-        "ต้อนรับ" to listOf("WELCOME", "HELLO LED", "VIP GUEST", "OPEN NOW", "ยินดีต้อนรับ"),
-        "ยานยนต์" to listOf("HONDA", "TOYOTA", "YAMAHA", "KAWASAKI", "TURBO"),
-        "จราจร" to listOf("SLOW DOWN", "STOP", "CAUTION", "ระวังทางแยก", "ลดความเร็ว"),
-        "เทศกาล" to listOf("HAPPY NEW YEAR", "MERRY XMAS", "PARTY", "BIG SALE", "สวัสดีปีใหม่")
-    )
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        item {
-            Text(
-                text = "LED Studio TR2310 (iPixel Color)",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-        }
-
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+    when (screen) {
+        Screen.HOME -> {
+            Column(
+                Modifier.fillMaxSize().padding(16.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = "สถานะ: ", color = Color.Gray, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = connectedDeviceName,
-                            color = if (isConnected) Color.Green else Color.Red,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                Text(
+                    "LED STUDIO TH",
+                    color = Color(0xFFFFD700),
+                    fontSize = 27.sp,
+                    fontWeight = FontWeight.Black
+                )
 
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(text = "UUID: $connectedUuid", color = Color.LightGray, fontSize = 12.sp)
+                Text(
+                    "64 x 20 LED MATRIX",
+                    color = Color.Gray
+                )
 
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(text = connectionStatus, color = Color.Cyan, fontSize = 13.sp)
+                Spacer(Modifier.height(15.dp))
 
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = onReconnect,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1976D2))
-                    ) {
-                        Text("ค้นหาและเชื่อมต่อใหม่", color = Color.White)
-                    }
+                Button(
+                    onClick = onConnect,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Bluetooth, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (connected) device else "ค้นหาแผงไฟ")
                 }
-            }
-        }
 
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF262626)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "แผงควบคุมระบบ (การจัดการข้อมูลค้างในหน่วยความจำ)",
-                        fontWeight = FontWeight.Bold,
-                        color = Color.Yellow,
-                        fontSize = 15.sp
-                    )
+                Text(
+                    status,
+                    color = Color(0xFF4FC3F7),
+                    fontSize = 12.sp
+                )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                Spacer(Modifier.height(24.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = onClearScreen,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))
-                        ) {
-                            Text("ล้างหน้าจอ / ระงับโปรแกรมเดิม", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        }
+                val menu = listOf(
+                    Triple("ข้อความ", Icons.Default.TextFields, Screen.TEXT),
+                    Triple("แกลเลอรี่", Icons.Default.Collections, Screen.GALLERY),
+                    Triple("รีโมท", Icons.Default.Gamepad, Screen.REMOTE)
+                )
 
-                        Button(
-                            onClick = onTestPattern,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7B1FA2))
-                        ) {
-                            Text("ส่งรูปแบบทดสอบพิกเซล", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { onSetPower(true) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("เปิดจอแสดงผล (ON)", color = Color.Green, fontWeight = FontWeight.Bold)
-                        }
-
-                        OutlinedButton(
-                            onClick = { onSetPower(false) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("ปิดจอแสดงผล (OFF)", color = Color.Red, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "ส่งข้อความแสดงผล (รองรับภาษาไทยและภาษาอังกฤษ)",
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = textInput,
-                        onValueChange = { textInput = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("ระบุข้อความที่ต้องการ...") },
-                        singleLine = true
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(text = "เลือกสีตัวอักษร:", color = Color.LightGray, fontSize = 14.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        colors.forEach { pair ->
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .background(Color(pair.second), CircleShape)
-                                    .border(
-                                        width = if (selectedColorArgb == pair.second) 3.dp else 1.dp,
-                                        color = if (selectedColorArgb == pair.second) Color.White else Color.Transparent,
-                                        shape = CircleShape
-                                    )
-                                    .clickable { selectedColorArgb = pair.second }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(menu) { item ->
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(120.dp)
+                                .clickable { screen = item.third },
+                            colors = CardDefaults.cardColors(
+                                containerColor = Color(0xFF25252B)
                             )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = { onSendTextDirect(textInput, selectedColorArgb) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853))
-                    ) {
-                        Text("ส่งข้อมูลไปยังหน้าจอ (iPixel Mode)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    }
-                }
-            }
-        }
-
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "ชุดข้อความมาตรฐานสำหรับการทดสอบ",
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        sampleMessages.keys.forEach { category ->
-                            FilterChip(
-                                selected = selectedCategory == category,
-                                onClick = { selectedCategory = category },
-                                label = { Text(category) }
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        sampleMessages[selectedCategory]?.forEach { sampleText ->
-                            OutlinedButton(
-                                onClick = {
-                                    textInput = sampleText
-                                    onSendTextDirect(sampleText, selectedColorArgb)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Column(
+                                Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
-                                Text(sampleText, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                Icon(
+                                    item.second,
+                                    null,
+                                    tint = Color(0xFFFFD700),
+                                    modifier = Modifier.size(35.dp)
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(item.first, color = Color.White)
                             }
                         }
                     }
                 }
+            }
+        }
+
+        Screen.TEXT -> TextScreen(
+            onBack = { screen = Screen.HOME },
+            onSend = onSendText
+        )
+
+        Screen.GALLERY -> GalleryScreenNew(
+            onBack = { screen = Screen.HOME },
+            onSend = onSendPreset
+        )
+
+        Screen.REMOTE -> RemoteScreenNew(
+            onBack = { screen = Screen.HOME },
+            onPower = onPower,
+            onClear = onClear,
+            onSend = { text, color ->
+                onSendText(text, color, 1, 50)
+            }
+        )
+    }
+}
+
+@Composable
+private fun TextScreen(
+    onBack: () -> Unit,
+    onSend: (String, Int, Int, Int) -> Unit
+) {
+    var text by remember { mutableStateOf("HELLO THAILAND") }
+    var color by remember { mutableIntStateOf(android.graphics.Color.YELLOW) }
+    var direction by remember { mutableIntStateOf(1) }
+    var speed by remember { mutableFloatStateOf(50f) }
+
+    val colors = listOf(
+        android.graphics.Color.RED,
+        android.graphics.Color.YELLOW,
+        android.graphics.Color.GREEN,
+        android.graphics.Color.CYAN,
+        android.graphics.Color.BLUE,
+        android.graphics.Color.MAGENTA,
+        android.graphics.Color.WHITE
+    )
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(
+            rememberScrollState()
+        ).padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, null, tint = Color.Yellow)
+            }
+            Text("แก้ไขข้อความ", color = Color.Yellow, fontSize = 20.sp)
+        }
+
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            label = { Text("ข้อความ LED") },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Text("${text.length} ตัวอักษร", color = Color.Gray)
+
+        Spacer(Modifier.height(16.dp))
+        Text("เลือกสี", color = Color.White)
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            colors.forEach { c ->
+                Box(
+                    Modifier.size(34.dp)
+                        .background(Color(c), CircleShape)
+                        .border(
+                            2.dp,
+                            if (color == c) Color.White else Color.Transparent,
+                            CircleShape
+                        )
+                        .clickable { color = c }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+        Text("ทิศทาง", color = Color.White)
+
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            listOf("ซ้าย", "นิ่ง", "ขวา").forEachIndexed { i, label ->
+                Button(
+                    onClick = { direction = if (i == 0) 1 else if (i == 1) 0 else 2 },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (
+                            direction == listOf(1, 0, 2)[i]
+                        ) Color(0xFF795500) else Color.DarkGray
+                    )
+                ) {
+                    Text(label)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        Text("ความเร็ว ${speed.toInt()}%", color = Color.White)
+        Slider(
+            value = speed,
+            onValueChange = { speed = it },
+            valueRange = 10f..100f
+        )
+
+        Button(
+            onClick = { onSend(text, color, direction, speed.toInt()) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Send, null)
+            Spacer(Modifier.width(8.dp))
+            Text("ส่งข้อความไปยัง LED")
+        }
+    }
+}
+
+@Composable
+private fun GalleryScreenNew(
+    onBack: () -> Unit,
+    onSend: (String, Int) -> Unit
+) {
+    val presets = listOf(
+        "WELCOME" to android.graphics.Color.YELLOW,
+        "HELLO" to android.graphics.Color.CYAN,
+        "STOP" to android.graphics.Color.RED,
+        "SLOW DOWN" to android.graphics.Color.YELLOW,
+        "THANK YOU" to android.graphics.Color.GREEN,
+        "HAPPY" to android.graphics.Color.MAGENTA,
+        "OPEN" to android.graphics.Color.WHITE,
+        "SALE" to android.graphics.Color.RED
+    )
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, null, tint = Color.Yellow)
+            }
+            Text("แกลเลอรี่", color = Color.Yellow, fontSize = 20.sp)
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(presets) { preset ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(90.dp)
+                        .clickable {
+                            onSend(preset.first, preset.second)
+                        },
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color(0xFF25252B)
+                    )
+                ) {
+                    Box(
+                        Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            preset.first,
+                            color = Color(preset.second),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteScreenNew(
+    onBack: () -> Unit,
+    onPower: (Boolean) -> Unit,
+    onClear: () -> Unit,
+    onSend: (String, Int) -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, null, tint = Color.Yellow)
+            }
+            Text("รีโมทควบคุม", color = Color.Yellow, fontSize = 20.sp)
+        }
+
+        Button(
+            onClick = { onPower(true) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("เปิดหน้าจอ")
+        }
+
+        Button(
+            onClick = { onPower(false) },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFFB71C1C)
+            )
+        ) {
+            Text("ปิดหน้าจอ")
+        }
+
+        Button(
+            onClick = onClear,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF455A64)
+            )
+        ) {
+            Text("ล้างหน้าจอ")
+        }
+
+        Spacer(Modifier.height(20.dp))
+        Text("ข้อความด่วน", color = Color.White)
+
+        listOf(
+            "STOP" to android.graphics.Color.RED,
+            "SLOW DOWN" to android.graphics.Color.YELLOW,
+            "THANK YOU" to android.graphics.Color.GREEN,
+            "WELCOME" to android.graphics.Color.CYAN
+        ).forEach { item ->
+            OutlinedButton(
+                onClick = { onSend(item.first, item.second) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(item.first, color = Color(item.second))
             }
         }
     }

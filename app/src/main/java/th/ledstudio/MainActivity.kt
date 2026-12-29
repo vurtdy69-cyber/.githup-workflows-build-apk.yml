@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
@@ -55,7 +56,7 @@ class MainActivity : ComponentActivity() {
     private var bluetoothGatt: BluetoothGatt? = null
     private var writeCharacteristic: BluetoothGattCharacteristic? = null
 
-    // ตัวแปรสถานะส่วนติดต่อผู้ใช้ (UI State)
+    // UI States
     private var connectionStatus by mutableStateOf("กำลังรอเชื่อมต่อ...")
     private var connectedDeviceName by mutableStateOf("ยังไม่ได้เชื่อมต่อ")
     private var connectedUuid by mutableStateOf("-")
@@ -63,9 +64,10 @@ class MainActivity : ComponentActivity() {
 
     private val bleWriteMutex = Mutex()
 
-    // UUID สำหรับชิปควบคุม iPixel Color (Shenzhen Heaton / TR2310)
+    // UUIDs สำหรับ iPixel Color (Shenzhen Heaton TR2310)
     private val targetServiceUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb")
     private val targetCharUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb")
+    private val cccdUuid = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
     private val panelWidth = 64
     private val panelHeight = 20
@@ -99,8 +101,8 @@ class MainActivity : ComponentActivity() {
                         connectedUuid = connectedUuid,
                         isConnected = isConnected,
                         onReconnect = { checkPermissionsAndScan() },
-                        onSendText = { text, colorArgb ->
-                            sendTextAsPixelData(text, colorArgb)
+                        onSendTextDirect = { text, colorArgb ->
+                            sendTextDualMode(text, colorArgb)
                         },
                         onClearScreen = {
                             sendClearAndStopCommand()
@@ -183,7 +185,7 @@ class MainActivity : ComponentActivity() {
                     connectionStatus = "เชื่อมต่อสำเร็จ กำลังจับคู่ช่องสัญญาณ..."
 
                     CoroutineScope(Dispatchers.IO).launch {
-                        delay(500)
+                        delay(600)
                         gatt?.discoverServices()
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -223,7 +225,10 @@ class MainActivity : ComponentActivity() {
 
                         gatt.requestMtu(512)
 
-                        // ส่งชุดคำสั่งตั้งค่าเริ่มต้น เปิดหน้าจอ และกำหนดความสว่าง 100%
+                        // เปิด Notification บน characteristic หากรองรับ
+                        enableNotificationIfSupported(gatt, foundChar)
+
+                        // ส่งลำดับคำสั่งปลุกหน้าจอและ Handshake
                         sendInitializationSequence(gatt, foundChar)
                     } else {
                         connectionStatus = "เชื่อมต่อสำเร็จ แต่ไม่พบช่องสัญญาณเขียนข้อมูล"
@@ -235,26 +240,44 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    // คำสั่งกำหนดค่าเริ่มต้นการทำงานของอุปกรณ์
-    private fun sendInitializationSequence(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic) {
-        CoroutineScope(Dispatchers.IO).launch {
-            // 1. ซิงค์เวลาและตั้งค่า Handshake (0x0180)
-            val handshakePacket = byteArrayOf(0x05, 0x00, 0x01, 0x80.toByte(), 0x01)
-            writeChunkedData(gatt, ch, handshakePacket, showToast = false)
-            delay(50)
-
-            // 2. คำสั่งเปิดการทำงานของหน้าจอ (0x0107)
-            val powerOnPacket = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
-            writeChunkedData(gatt, ch, powerOnPacket, showToast = false)
-            delay(50)
-
-            // 3. กำหนดความสว่างที่ระดับ 100% (0x8004, 0x64)
-            val brightnessPacket = byteArrayOf(0x05, 0x00, 0x80.toByte(), 0x04, 0x64)
-            writeChunkedData(gatt, ch, brightnessPacket, showToast = false)
+    @SuppressLint("MissingPermission")
+    private fun enableNotificationIfSupported(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic) {
+        val props = ch.properties
+        if ((props and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+            gatt.setCharacteristicNotification(ch, true)
+            val descriptor = ch.getDescriptor(cccdUuid)
+            if (descriptor != null) {
+                descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                gatt.writeDescriptor(descriptor)
+            }
         }
     }
 
-    // คำสั่งควบคุมการเปิดและปิดหน้าจอ
+    // คำสั่ง Handshake และเปิดจอ
+    private fun sendInitializationSequence(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic) {
+        CoroutineScope(Dispatchers.IO).launch {
+            // 1. Handshake & Set Time (0x0180)
+            val handshakePacket = byteArrayOf(0x05, 0x00, 0x01, 0x80.toByte(), 0x01)
+            writeChunkedData(gatt, ch, handshakePacket)
+            delay(60)
+
+            // 2. Power ON Display (0x0107, 0x01)
+            val powerOnPacket = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
+            writeChunkedData(gatt, ch, powerOnPacket)
+            delay(60)
+
+            // 3. Set Brightness 100% (0x8004, 0x64)
+            val brightnessPacket = byteArrayOf(0x05, 0x00, 0x80.toByte(), 0x04, 0x64)
+            writeChunkedData(gatt, ch, brightnessPacket)
+            delay(60)
+
+            // 4. Force Switch to DIY Mode (0x0201)
+            val diyModePacket = byteArrayOf(0x05, 0x00, 0x02, 0x01, 0x01)
+            writeChunkedData(gatt, ch, diyModePacket)
+        }
+    }
+
+    // สั่งเปิด/ปิดหน้าจอ
     private fun sendPowerCommand(turnOn: Boolean) {
         val gatt = bluetoothGatt ?: return
         val ch = writeCharacteristic ?: return
@@ -265,45 +288,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // คำสั่งระงับโปรแกรมเดิมและล้างหน้าจอแสดงผล
+    // ล้างหน้าจอและตัดการวนซ้ำของแอปเดิม
     private fun sendClearAndStopCommand() {
         val gatt = bluetoothGatt ?: return
         val ch = writeCharacteristic ?: return
 
         CoroutineScope(Dispatchers.IO).launch {
-            // ส่งคำสั่งระงับการวนซ้ำของโปรแกรม (Reset Program Loop)
+            // คำสั่งตัด Loop เดิม (Opcode: 0x02, 0x01, 0x00)
             val stopLoopPacket = byteArrayOf(0x05, 0x00, 0x02, 0x01, 0x00)
-            writeChunkedData(gatt, ch, stopLoopPacket, showToast = false)
+            writeChunkedData(gatt, ch, stopLoopPacket)
             delay(40)
 
-            // ส่งข้อมูลเฟรมพิกเซลสีดำขนาด 64x20 เพื่อล้างการแสดงผล
+            // คำสั่งล้างข้อความ Text Buffer (Native Clear)
+            val clearTextPacket = byteArrayOf(0x06, 0x00, 0x02, 0x02, 0x00, 0x00)
+            writeChunkedData(gatt, ch, clearTextPacket)
+            delay(40)
+
+            // ส่ง Frame พิกเซลสีดำล้วน 64x20
             val blackPixelData = ByteArray(panelWidth * panelHeight * 2)
-            val totalPayloadLen = blackPixelData.size + 4
-            val clearPacket = ByteArray(totalPayloadLen + 4)
-
-            clearPacket[0] = (totalPayloadLen and 0xFF).toByte()
-            clearPacket[1] = ((totalPayloadLen shr 8) and 0xFF).toByte()
-            clearPacket[2] = 0x02.toByte()
-            clearPacket[3] = 0x00.toByte()
-            clearPacket[4] = panelWidth.toByte()
-            clearPacket[5] = panelHeight.toByte()
-            clearPacket[6] = 0x01.toByte()
-            clearPacket[7] = 0x00.toByte()
-            System.arraycopy(blackPixelData, 0, clearPacket, 8, blackPixelData.size)
-
-            writeChunkedData(gatt, ch, clearPacket, showToast = true, successMessage = "ล้างหน้าจอและระงับโปรแกรมเดิมสำเร็จ")
+            val clearFrame = buildPixelPacket(blackPixelData)
+            writeChunkedData(gatt, ch, clearFrame, showToast = true, successMessage = "ล้างหน้าจอและระงับโปรแกรมเดิมสำเร็จ")
         }
     }
 
-    // คำสั่งส่งรูปแบบทดสอบพิกเซล (Diagnostic Pattern)
+    // ส่งลวดลายทดสอบพิกเซล (Diagnostic Pattern)
     private fun sendDiagnosticPattern() {
         val gatt = bluetoothGatt ?: return
         val ch = writeCharacteristic ?: return
 
         CoroutineScope(Dispatchers.IO).launch {
             val powerOn = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
-            writeChunkedData(gatt, ch, powerOn, showToast = false)
-            delay(30)
+            writeChunkedData(gatt, ch, powerOn)
+            delay(40)
 
             val testBitmap = Bitmap.createBitmap(panelWidth, panelHeight, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(testBitmap)
@@ -327,12 +343,12 @@ class MainActivity : ComponentActivity() {
 
             val pixelData = convertBitmapToRgb565(testBitmap)
             val fullPacket = buildPixelPacket(pixelData)
-            writeChunkedData(gatt, ch, fullPacket, showToast = true, successMessage = "ส่งรูปแบบทดสอบพิกเซลเรียบร้อยแล้ว")
+            writeChunkedData(gatt, ch, fullPacket, showToast = true, successMessage = "ส่งลายทดสอบพิกเซลขึ้นจอแล้ว")
         }
     }
 
-    // แปลงข้อความเป็นข้อมูลพิกเซลและส่งไปยังบอร์ดควบคุม
-    private fun sendTextAsPixelData(text: String, colorArgb: Int) {
+    // ระบบส่งข้อมูลแบบ Dual-Mode (ส่งทั้ง Native Text Protocol และ Matrix Frame)
+    private fun sendTextDualMode(text: String, colorArgb: Int) {
         val gatt = bluetoothGatt
         val ch = writeCharacteristic
         if (gatt == null || ch == null) {
@@ -341,23 +357,45 @@ class MainActivity : ComponentActivity() {
         }
 
         CoroutineScope(Dispatchers.IO).launch {
-            // 1. ตรวจสอบการเปิดหน้าจอและการตั้งค่าความสว่างที่ระดับสูงสุด
-            val powerOnPacket = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
-            writeChunkedData(gatt, ch, powerOnPacket, showToast = false)
-            delay(30)
+            // 1. รับประกันเปิดจอและตั้งความสว่าง 100%
+            val powerOn = byteArrayOf(0x05, 0x00, 0x01, 0x07, 0x01)
+            writeChunkedData(gatt, ch, powerOn)
+            delay(40)
 
-            val brightnessPacket = byteArrayOf(0x05, 0x00, 0x80.toByte(), 0x04, 0x64)
-            writeChunkedData(gatt, ch, brightnessPacket, showToast = false)
-            delay(30)
+            val r = ((colorArgb shr 16) and 0xFF).toByte()
+            val g = ((colorArgb shr 8) and 0xFF).toByte()
+            val b = (colorArgb and 0xFF).toByte()
 
-            // 2. เรนเดอร์ข้อความลงบนผืนผ้าใบขนาด 64x20 พิกเซล
+            // 2. ส่ง Native Text Command ของ iPixel Color (เพื่อปลุก Text Display Engine)
+            val textBytes = text.toByteArray(Charsets.UTF_8)
+            val nativePayloadLen = textBytes.size + 8
+            val nativeTextPacket = ByteArray(nativePayloadLen + 4)
+
+            nativeTextPacket[0] = (nativePayloadLen and 0xFF).toByte()
+            nativeTextPacket[1] = ((nativePayloadLen shr 8) and 0xFF).toByte()
+            nativeTextPacket[2] = 0x02.toByte() // Opcode Type Text
+            nativeTextPacket[3] = 0x02.toByte()
+            nativeTextPacket[4] = 0x01.toByte() // Display Mode: Scroll Left
+            nativeTextPacket[5] = 0x32.toByte() // Speed (50ms)
+            nativeTextPacket[6] = r
+            nativeTextPacket[7] = g
+            nativeTextPacket[8] = b
+            nativeTextPacket[9] = 0x00.toByte()
+            nativeTextPacket[10] = 0x00.toByte()
+            nativeTextPacket[11] = textBytes.size.toByte()
+            System.arraycopy(textBytes, 0, nativeTextPacket, 12, textBytes.size)
+
+            writeChunkedData(gatt, ch, nativeTextPacket)
+            delay(80)
+
+            // 3. เรนเดอร์ลง Canvas ขนาด 64x20 และส่งแบบ Matrix Frame เผื่อกรณีภาษาไทย
             val bitmap = Bitmap.createBitmap(panelWidth, panelHeight, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             canvas.drawColor(android.graphics.Color.BLACK)
 
             val paint = Paint().apply {
                 color = colorArgb
-                textSize = 15f
+                textSize = 14f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 isAntiAlias = false
                 textAlign = Paint.Align.CENTER
@@ -367,11 +405,10 @@ class MainActivity : ComponentActivity() {
             val yPos = (panelHeight / 2f) - ((paint.descent() + paint.ascent()) / 2f)
             canvas.drawText(text, xPos, yPos, paint)
 
-            // 3. แปลงชุดสีเป็น RGB565 และประกอบแพ็กเก็ตข้อมูล
             val pixelData = convertBitmapToRgb565(bitmap)
-            val fullPacket = buildPixelPacket(pixelData)
+            val matrixPacket = buildPixelPacket(pixelData)
 
-            writeChunkedData(gatt, ch, fullPacket, showToast = true, successMessage = "ส่งข้อความ \"$text\" สำเร็จ")
+            writeChunkedData(gatt, ch, matrixPacket, showToast = true, successMessage = "ส่งข้อมูล \"$text\" ขึ้นหน้าจอแล้ว")
         }
     }
 
@@ -439,7 +476,7 @@ class MainActivity : ComponentActivity() {
                 gatt.writeCharacteristic(ch)
 
                 offset += length
-                delay(15)
+                delay(20) // ปรับเวลาเป็น 20ms เพื่อป้องกันบัฟเฟอร์ BLE ของชิปจีนล้น
             }
 
             if (showToast) {
@@ -464,7 +501,7 @@ fun MainScreen(
     connectedUuid: String,
     isConnected: Boolean,
     onReconnect: () -> Unit,
-    onSendText: (String, Int) -> Unit,
+    onSendTextDirect: (String, Int) -> Unit,
     onClearScreen: () -> Unit,
     onSetPower: (Boolean) -> Unit,
     onTestPattern: () -> Unit
@@ -652,7 +689,7 @@ fun MainScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
-                        onClick = { onSendText(textInput, selectedColorArgb) },
+                        onClick = { onSendTextDirect(textInput, selectedColorArgb) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853))
@@ -698,7 +735,7 @@ fun MainScreen(
                             OutlinedButton(
                                 onClick = {
                                     textInput = sampleText
-                                    onSendText(sampleText, selectedColorArgb)
+                                    onSendTextDirect(sampleText, selectedColorArgb)
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(8.dp)

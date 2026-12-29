@@ -19,16 +19,12 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -39,9 +35,6 @@ import java.util.UUID
 
 private val SERVICE_TARGET = UUID.fromString(
     "0000fa02-0000-1000-8000-00805f9b34fb"
-)
-private val CCCD = UUID.fromString(
-    "00002902-0000-1000-8000-00805f9b34fb"
 )
 
 private const val PANEL_WIDTH = 64
@@ -54,11 +47,17 @@ class MainActivity : ComponentActivity() {
     private var writeChar: BluetoothGattCharacteristic? = null
     private var scanCallback: ScanCallback? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val writeMutex = Mutex()
 
-    private var connectionStatus by mutableStateOf("ยังไม่ได้เชื่อมต่อ")
-    private var deviceName by mutableStateOf("ไม่มีอุปกรณ์")
+    private var connectionStatus by
+        mutableStateOf("ยังไม่ได้เชื่อมต่อ")
+
+    private var deviceName by
+        mutableStateOf("ไม่มีอุปกรณ์")
+
     private var connected by mutableStateOf(false)
 
     private val permissionLauncher =
@@ -76,12 +75,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val manager =
-            getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+            getSystemService(Context.BLUETOOTH_SERVICE)
+                    as BluetoothManager
 
         adapter = manager.adapter
 
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            MaterialTheme(
+                colorScheme = darkColorScheme()
+            ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = Color(0xFF141416)
@@ -108,14 +110,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkPermissions() {
-        val permissions = if (Build.VERSION.SDK_INT >= 31) {
-            arrayOf(
-                Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_CONNECT
-            )
-        } else {
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
+
+        val permissions =
+            if (Build.VERSION.SDK_INT >= 31) {
+                arrayOf(
+                    Manifest.permission.BLUETOOTH_SCAN,
+                    Manifest.permission.BLUETOOTH_CONNECT
+                )
+            } else {
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                )
+            }
 
         val missing = permissions.filter {
             ContextCompat.checkSelfPermission(
@@ -126,12 +132,15 @@ class MainActivity : ComponentActivity() {
         if (missing.isEmpty()) {
             startScan()
         } else {
-            permissionLauncher.launch(missing.toTypedArray())
+            permissionLauncher.launch(
+                missing.toTypedArray()
+            )
         }
     }
 
     @SuppressLint("MissingPermission")
     private fun startScan() {
+
         val bt = adapter
 
         if (bt == null || !bt.isEnabled) {
@@ -154,6 +163,7 @@ class MainActivity : ComponentActivity() {
         }
 
         connectionStatus = "กำลังค้นหาแผงไฟ..."
+
         scanCallback = object : ScanCallback() {
 
             override fun onScanResult(
@@ -161,9 +171,11 @@ class MainActivity : ComponentActivity() {
                 result: ScanResult
             ) {
                 val device = result.device
-                val name = result.scanRecord?.deviceName
-                    ?: device.name
-                    ?: ""
+
+                val name =
+                    result.scanRecord?.deviceName
+                        ?: device.name
+                        ?: ""
 
                 if (
                     name.contains("LED", true) ||
@@ -176,7 +188,8 @@ class MainActivity : ComponentActivity() {
             }
 
             override fun onScanFailed(errorCode: Int) {
-                connectionStatus = "สแกนไม่สำเร็จ: $errorCode"
+                connectionStatus =
+                    "สแกนไม่สำเร็จ: $errorCode"
             }
         }
 
@@ -186,9 +199,13 @@ class MainActivity : ComponentActivity() {
             delay(15000)
 
             withContext(Dispatchers.Main) {
-                if (!connected && connectionStatus == "กำลังค้นหาแผงไฟ...") {
+                if (
+                    !connected &&
+                    connectionStatus == "กำลังค้นหาแผงไฟ..."
+                ) {
                     stopScan()
-                    connectionStatus = "ไม่พบแผงไฟ กรุณาลองใหม่"
+                    connectionStatus =
+                        "ไม่พบแผงไฟ กรุณาลองใหม่"
                 }
             }
         }
@@ -197,7 +214,9 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("MissingPermission")
     private fun stopScan() {
         val callback = scanCallback ?: return
+
         adapter?.bluetoothLeScanner?.stopScan(callback)
+
         scanCallback = null
     }
 
@@ -207,8 +226,13 @@ class MainActivity : ComponentActivity() {
         name: String
     ) {
         scope.launch(Dispatchers.Main) {
+
             connectionStatus = "กำลังเชื่อมต่อ..."
-            deviceName = name.ifBlank { device.address }
+
+            deviceName = name.ifBlank {
+                device.address
+            }
+
             connected = false
 
             gatt?.close()
@@ -227,23 +251,38 @@ class MainActivity : ComponentActivity() {
                     ) {
                         if (
                             status == BluetoothGatt.GATT_SUCCESS &&
-                            newState == BluetoothProfile.STATE_CONNECTED
+                            newState ==
+                            BluetoothProfile.STATE_CONNECTED
                         ) {
                             connected = true
-                            connectionStatus = "เชื่อมต่อแล้ว กำลังค้นหาบริการ"
+
+                            connectionStatus =
+                                "เชื่อมต่อแล้ว กำลังค้นหาบริการ"
+
                             g.discoverServices()
 
                         } else if (
-                            newState == BluetoothProfile.STATE_DISCONNECTED
+                            newState ==
+                            BluetoothProfile.STATE_DISCONNECTED
                         ) {
                             connected = false
                             writeChar = null
-                            connectionStatus = "ตัดการเชื่อมต่อ"
+
+                            connectionStatus =
+                                "ตัดการเชื่อมต่อ"
+
                             deviceName = "ไม่มีอุปกรณ์"
+
                             g.close()
-                        } else if (status != BluetoothGatt.GATT_SUCCESS) {
+
+                        } else if (
+                            status != BluetoothGatt.GATT_SUCCESS
+                        ) {
                             connected = false
-                            connectionStatus = "เชื่อมต่อล้มเหลว: $status"
+
+                            connectionStatus =
+                                "เชื่อมต่อล้มเหลว: $status"
+
                             g.close()
                         }
                     }
@@ -252,20 +291,35 @@ class MainActivity : ComponentActivity() {
                         g: BluetoothGatt,
                         status: Int
                     ) {
-                        if (status != BluetoothGatt.GATT_SUCCESS) {
-                            connectionStatus = "ค้นหาบริการไม่สำเร็จ"
+                        if (
+                            status != BluetoothGatt.GATT_SUCCESS
+                        ) {
+                            connectionStatus =
+                                "ค้นหาบริการไม่สำเร็จ"
                             return
                         }
 
-                        var found: BluetoothGattCharacteristic? = null
+                        var found:
+                            BluetoothGattCharacteristic? = null
 
                         for (service in g.services) {
-                            val ch = service.getCharacteristic(SERVICE_TARGET)
+
+                            val ch =
+                                service.getCharacteristic(
+                                    SERVICE_TARGET
+                                )
+
                             if (ch != null) {
+
                                 val p = ch.properties
+
                                 if (
-                                    (p and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0 ||
-                                    (p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                                    (p and
+                                    BluetoothGattCharacteristic
+                                        .PROPERTY_WRITE) != 0 ||
+                                    (p and
+                                    BluetoothGattCharacteristic
+                                        .PROPERTY_WRITE_NO_RESPONSE) != 0
                                 ) {
                                     found = ch
                                     break
@@ -275,14 +329,20 @@ class MainActivity : ComponentActivity() {
 
                         if (found == null) {
                             writeChar = null
-                            connectionStatus = "ไม่พบช่องเขียน UUID FA02"
+
+                            connectionStatus =
+                                "ไม่พบช่องเขียน UUID FA02"
+
                             return
                         }
 
                         writeChar = found
-                        connectionStatus = "พร้อมใช้งาน iPixel Color"
+
+                        connectionStatus =
+                            "พร้อมใช้งาน iPixel Color"
 
                         g.requestMtu(512)
+
                         sendPower(true)
                     }
 
@@ -291,8 +351,11 @@ class MainActivity : ComponentActivity() {
                         mtu: Int,
                         status: Int
                     ) {
-                        if (status == BluetoothGatt.GATT_SUCCESS) {
-                            connectionStatus = "เชื่อมต่อแล้ว MTU $mtu"
+                        if (
+                            status == BluetoothGatt.GATT_SUCCESS
+                        ) {
+                            connectionStatus =
+                                "เชื่อมต่อแล้ว MTU $mtu"
                         }
                     }
                 },
@@ -302,26 +365,45 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendPower(on: Boolean) {
+
         val packet = byteArrayOf(
             0x05, 0x00, 0x01, 0x07,
             if (on) 0x01 else 0x00
         )
-        sendPacket(packet, if (on) "เปิดหน้าจอแล้ว" else "ปิดหน้าจอแล้ว")
+
+        sendPacket(
+            packet,
+            if (on) "เปิดหน้าจอแล้ว"
+            else "ปิดหน้าจอแล้ว"
+        )
     }
 
     private fun sendClear() {
+
         val g = gatt ?: return
         val ch = writeChar ?: return
 
         scope.launch {
             writeData(
-                g, ch,
-                byteArrayOf(0x06, 0x00, 0x02, 0x01, 0x00, 0x00)
+                g,
+                ch,
+                byteArrayOf(
+                    0x06, 0x00, 0x02,
+                    0x01, 0x00, 0x00
+                )
             )
+
             delay(50)
 
-            val black = ByteArray(PANEL_WIDTH * PANEL_HEIGHT * 2)
-            writeData(g, ch, buildPixelPacket(black))
+            val black = ByteArray(
+                PANEL_WIDTH * PANEL_HEIGHT * 2
+            )
+
+            writeData(
+                g,
+                ch,
+                buildPixelPacket(black)
+            )
 
             showToast("ส่งคำสั่งล้างหน้าจอแล้ว")
         }
@@ -334,7 +416,11 @@ class MainActivity : ComponentActivity() {
         val g = gatt
         val ch = writeChar
 
-        if (g == null || ch == null || !connected) {
+        if (
+            g == null ||
+            ch == null ||
+            !connected
+        ) {
             showToast("กรุณาเชื่อมต่อแผงไฟก่อน")
             return
         }
@@ -354,7 +440,11 @@ class MainActivity : ComponentActivity() {
         val g = gatt
         val ch = writeChar
 
-        if (g == null || ch == null || !connected) {
+        if (
+            g == null ||
+            ch == null ||
+            !connected
+        ) {
             showToast("กรุณาเชื่อมต่อแผงไฟก่อน")
             return
         }
@@ -373,15 +463,26 @@ class MainActivity : ComponentActivity() {
                     return@launch
                 }
 
-                val r = ((color shr 16) and 255).toByte()
-                val green = ((color shr 8) and 255).toByte()
-                val b = (color and 255).toByte()
+                val r =
+                    ((color shr 16) and 255).toByte()
+
+                val green =
+                    ((color shr 8) and 255).toByte()
+
+                val b =
+                    (color and 255).toByte()
 
                 val payloadLen = bytes.size + 8
-                val packet = ByteArray(payloadLen + 4)
 
-                packet[0] = (payloadLen and 255).toByte()
-                packet[1] = ((payloadLen shr 8) and 255).toByte()
+                val packet =
+                    ByteArray(payloadLen + 4)
+
+                packet[0] =
+                    (payloadLen and 255).toByte()
+
+                packet[1] =
+                    ((payloadLen shr 8) and 255).toByte()
+
                 packet[2] = 0
                 packet[3] = 1
                 packet[4] = direction.toByte()
@@ -393,11 +494,14 @@ class MainActivity : ComponentActivity() {
                 packet[10] = 0
                 packet[11] = bytes.size.toByte()
 
-                System.arraycopy(bytes, 0, packet, 12, bytes.size)
+                System.arraycopy(
+                    bytes, 0,
+                    packet, 12,
+                    bytes.size
+                )
 
                 writeData(g, ch, packet)
 
-                // ส่งภาพสำรองสำหรับจอ Matrix 64x20
                 val bitmap = Bitmap.createBitmap(
                     PANEL_WIDTH,
                     PANEL_HEIGHT,
@@ -405,17 +509,24 @@ class MainActivity : ComponentActivity() {
                 )
 
                 val canvas = Canvas(bitmap)
-                canvas.drawColor(android.graphics.Color.BLACK)
+
+                canvas.drawColor(
+                    android.graphics.Color.BLACK
+                )
 
                 val paint = Paint().apply {
                     this.color = color
                     textSize = 14f
                     isAntiAlias = false
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+
+                    typeface =
+                        android.graphics.Typeface.DEFAULT_BOLD
+
                     textAlign = Paint.Align.CENTER
                 }
 
-                val y = PANEL_HEIGHT / 2f -
+                val y =
+                    PANEL_HEIGHT / 2f -
                     (paint.ascent() + paint.descent()) / 2f
 
                 canvas.drawText(
@@ -426,18 +537,27 @@ class MainActivity : ComponentActivity() {
                 )
 
                 writeData(
-                    g, ch,
-                    buildPixelPacket(convertBitmap(bitmap))
+                    g,
+                    ch,
+                    buildPixelPacket(
+                        convertBitmap(bitmap)
+                    )
                 )
 
                 showToast("ส่งข้อความแล้ว")
+
             } catch (e: Exception) {
-                showToast("ส่งข้อมูลผิดพลาด: ${e.message}")
+                showToast(
+                    "ส่งข้อมูลผิดพลาด: ${e.message}"
+                )
             }
         }
     }
 
-    private fun sendGraphic(text: String, color: Int) {
+    private fun sendGraphic(
+        text: String,
+        color: Int
+    ) {
         val bitmap = Bitmap.createBitmap(
             PANEL_WIDTH,
             PANEL_HEIGHT,
@@ -445,13 +565,19 @@ class MainActivity : ComponentActivity() {
         )
 
         val canvas = Canvas(bitmap)
-        canvas.drawColor(android.graphics.Color.BLACK)
+
+        canvas.drawColor(
+            android.graphics.Color.BLACK
+        )
 
         val paint = Paint().apply {
             this.color = color
             textSize = 13f
             isAntiAlias = false
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+
+            typeface =
+                android.graphics.Typeface.DEFAULT_BOLD
+
             textAlign = Paint.Align.CENTER
         }
 
@@ -469,13 +595,21 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun convertBitmap(bitmap: Bitmap): ByteArray {
-        val data = ByteArray(PANEL_WIDTH * PANEL_HEIGHT * 2)
+    private fun convertBitmap(
+        bitmap: Bitmap
+    ): ByteArray {
+
+        val data = ByteArray(
+            PANEL_WIDTH * PANEL_HEIGHT * 2
+        )
+
         var index = 0
 
         for (y in 0 until PANEL_HEIGHT) {
             for (x in 0 until PANEL_WIDTH) {
+
                 val p = bitmap.getPixel(x, y)
+
                 val r = (p shr 16) and 255
                 val g = (p shr 8) and 255
                 val b = p and 255
@@ -485,31 +619,51 @@ class MainActivity : ComponentActivity() {
                     ((g and 0xFC) shl 3) or
                     (b shr 3)
 
-                data[index++] = (rgb565 and 255).toByte()
-                data[index++] = ((rgb565 shr 8) and 255).toByte()
+                data[index++] =
+                    (rgb565 and 255).toByte()
+
+                data[index++] =
+                    ((rgb565 shr 8) and 255).toByte()
             }
         }
 
         bitmap.recycle()
+
         return data
     }
 
-    private fun buildPixelPacket(data: ByteArray): ByteArray {
-        require(data.size == PANEL_WIDTH * PANEL_HEIGHT * 2)
+    private fun buildPixelPacket(
+        data: ByteArray
+    ): ByteArray {
+
+        require(
+            data.size ==
+            PANEL_WIDTH * PANEL_HEIGHT * 2
+        )
 
         val length = data.size + 4
+
         val packet = ByteArray(data.size + 8)
 
         packet[0] = (length and 255).toByte()
-        packet[1] = ((length shr 8) and 255).toByte()
+
+        packet[1] =
+            ((length shr 8) and 255).toByte()
+
         packet[2] = 0x02
         packet[3] = 0x00
+
         packet[4] = PANEL_WIDTH.toByte()
         packet[5] = PANEL_HEIGHT.toByte()
+
         packet[6] = 0x01
         packet[7] = 0x00
 
-        System.arraycopy(data, 0, packet, 8, data.size)
+        System.arraycopy(
+            data, 0,
+            packet, 8,
+            data.size
+        )
 
         return packet
     }
@@ -521,48 +675,81 @@ class MainActivity : ComponentActivity() {
         data: ByteArray
     ) {
         writeMutex.withLock {
-            val mtu = 20 // ใช้ขนาดอนุรักษ์นิยมเพื่อรองรับ BLE ทั่วไป
+
+            val mtu = 20
+
             val noResponse =
                 (ch.properties and
-                BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                BluetoothGattCharacteristic
+                    .PROPERTY_WRITE_NO_RESPONSE) != 0
 
-            val mode = if (noResponse) {
-                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            } else {
-                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            }
+            val mode =
+                if (noResponse) {
+                    BluetoothGattCharacteristic
+                        .WRITE_TYPE_NO_RESPONSE
+                } else {
+                    BluetoothGattCharacteristic
+                        .WRITE_TYPE_DEFAULT
+                }
 
             var offset = 0
 
             while (offset < data.size) {
+
                 if (!connected || gatt !== g) {
-                    throw IllegalStateException("Bluetooth disconnected")
+                    throw IllegalStateException(
+                        "Bluetooth disconnected"
+                    )
                 }
 
-                val size = minOf(mtu, data.size - offset)
-                val chunk = data.copyOfRange(offset, offset + size)
+                val size = minOf(
+                    mtu,
+                    data.size - offset
+                )
 
-                val result = if (Build.VERSION.SDK_INT >= 33) {
-                    g.writeCharacteristic(ch, chunk, mode)
-                } else {
-                    @Suppress("DEPRECATION")
-                    ch.value = chunk
-                    @Suppress("DEPRECATION")
-                    ch.writeType = mode
-                    @Suppress("DEPRECATION")
-                    if (g.writeCharacteristic(ch)) {
-                        BluetoothStatusCodes.SUCCESS
+                val chunk = data.copyOfRange(
+                    offset,
+                    offset + size
+                )
+
+                val result =
+                    if (Build.VERSION.SDK_INT >= 33) {
+
+                        g.writeCharacteristic(
+                            ch,
+                            chunk,
+                            mode
+                        )
+
                     } else {
-                        BluetoothStatusCodes.ERROR_UNKNOWN
-                    }
-                }
 
-                if (result != BluetoothStatusCodes.SUCCESS) {
-                    throw IllegalStateException("BLE write error: $result")
+                        @Suppress("DEPRECATION")
+                        ch.value = chunk
+
+                        @Suppress("DEPRECATION")
+                        ch.writeType = mode
+
+                        @Suppress("DEPRECATION")
+                        if (g.writeCharacteristic(ch)) {
+                            BluetoothStatusCodes.SUCCESS
+                        } else {
+                            BluetoothStatusCodes.ERROR_UNKNOWN
+                        }
+                    }
+
+                if (
+                    result != BluetoothStatusCodes.SUCCESS
+                ) {
+                    throw IllegalStateException(
+                        "BLE write error: $result"
+                    )
                 }
 
                 offset += size
-                delay(if (noResponse) 25 else 50)
+
+                delay(
+                    if (noResponse) 25 else 50
+                )
             }
         }
     }
@@ -577,21 +764,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @SuppressLint("MissingPermission")
     override fun onDestroy() {
+
         stopScan()
+
         scope.cancel()
+
         gatt?.disconnect()
         gatt?.close()
+
         gatt = null
         writeChar = null
+
         super.onDestroy()
     }
 }
 
-// ---------------- APP UI ----------------
+// ========================================
+// APP UI
+// ========================================
 
 private enum class Screen {
-    HOME, TEXT, GALLERY, REMOTE
+    HOME,
+    TEXT,
+    GALLERY,
+    REMOTE
 }
 
 @Composable
@@ -605,13 +803,20 @@ fun LEDStudioApp(
     onPower: (Boolean) -> Unit,
     onClear: () -> Unit
 ) {
-    var screen by remember { mutableStateOf(Screen.HOME) }
+    var screen by remember {
+        mutableStateOf(Screen.HOME)
+    }
 
     when (screen) {
+
         Screen.HOME -> {
+
             Column(
-                Modifier.fillMaxSize().padding(16.dp)
+                Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
             ) {
+
                 Text(
                     "LED STUDIO TH",
                     color = Color(0xFFFFD700),
@@ -630,9 +835,12 @@ fun LEDStudioApp(
                     onClick = onConnect,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.Bluetooth, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (connected) device else "ค้นหาแผงไฟ")
+                    Text("🔵 ")
+
+                    Text(
+                        if (connected) device
+                        else "ค้นหาแผงไฟ Bluetooth"
+                    )
                 }
 
                 Text(
@@ -644,39 +852,67 @@ fun LEDStudioApp(
                 Spacer(Modifier.height(24.dp))
 
                 val menu = listOf(
-                    Triple("ข้อความ", Icons.Default.TextFields, Screen.TEXT),
-                    Triple("แกลเลอรี่", Icons.Default.Collections, Screen.GALLERY),
-                    Triple("รีโมท", Icons.Default.Gamepad, Screen.REMOTE)
+                    Triple(
+                        "ข้อความ",
+                        "✏️",
+                        Screen.TEXT
+                    ),
+                    Triple(
+                        "แกลเลอรี่",
+                        "🖼️",
+                        Screen.GALLERY
+                    ),
+                    Triple(
+                        "รีโมท",
+                        "🎮",
+                        Screen.REMOTE
+                    )
                 )
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement =
+                        Arrangement.spacedBy(12.dp),
+                    verticalArrangement =
+                        Arrangement.spacedBy(12.dp)
                 ) {
-                    items(menu) { item ->
+
+                    items(menu.size) { index ->
+
+                        val item = menu[index]
+
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(120.dp)
-                                .clickable { screen = item.third },
+                                .clickable {
+                                    screen = item.third
+                                },
                             colors = CardDefaults.cardColors(
-                                containerColor = Color(0xFF25252B)
+                                containerColor =
+                                    Color(0xFF25252B)
                             )
                         ) {
+
                             Column(
                                 Modifier.fillMaxSize(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                                horizontalAlignment =
+                                    Alignment.CenterHorizontally,
+                                verticalArrangement =
+                                    Arrangement.Center
                             ) {
-                                Icon(
+
+                                Text(
                                     item.second,
-                                    null,
-                                    tint = Color(0xFFFFD700),
-                                    modifier = Modifier.size(35.dp)
+                                    fontSize = 35.sp
                                 )
+
                                 Spacer(Modifier.height(8.dp))
-                                Text(item.first, color = Color.White)
+
+                                Text(
+                                    item.first,
+                                    color = Color.White
+                                )
                             }
                         }
                     }
@@ -685,35 +921,63 @@ fun LEDStudioApp(
         }
 
         Screen.TEXT -> TextScreen(
-            onBack = { screen = Screen.HOME },
+            onBack = {
+                screen = Screen.HOME
+            },
             onSend = onSendText
         )
 
         Screen.GALLERY -> GalleryScreenNew(
-            onBack = { screen = Screen.HOME },
+            onBack = {
+                screen = Screen.HOME
+            },
             onSend = onSendPreset
         )
 
         Screen.REMOTE -> RemoteScreenNew(
-            onBack = { screen = Screen.HOME },
+            onBack = {
+                screen = Screen.HOME
+            },
             onPower = onPower,
             onClear = onClear,
             onSend = { text, color ->
-                onSendText(text, color, 1, 50)
+                onSendText(
+                    text,
+                    color,
+                    1,
+                    50
+                )
             }
         )
     }
 }
+
+// ========================================
+// TEXT SCREEN
+// ========================================
 
 @Composable
 private fun TextScreen(
     onBack: () -> Unit,
     onSend: (String, Int, Int, Int) -> Unit
 ) {
-    var text by remember { mutableStateOf("HELLO THAILAND") }
-    var color by remember { mutableIntStateOf(android.graphics.Color.YELLOW) }
-    var direction by remember { mutableIntStateOf(1) }
-    var speed by remember { mutableFloatStateOf(50f) }
+    var text by remember {
+        mutableStateOf("HELLO THAILAND")
+    }
+
+    var color by remember {
+        mutableIntStateOf(
+            android.graphics.Color.YELLOW
+        )
+    }
+
+    var direction by remember {
+        mutableIntStateOf(1)
+    }
+
+    var speed by remember {
+        mutableFloatStateOf(50f)
+    }
 
     val colors = listOf(
         android.graphics.Color.RED,
@@ -726,59 +990,118 @@ private fun TextScreen(
     )
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(
-            rememberScrollState()
-        ).padding(16.dp)
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, null, tint = Color.Yellow)
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+
+            TextButton(onClick = onBack) {
+                Text(
+                    "← กลับ",
+                    color = Color.Yellow
+                )
             }
-            Text("แก้ไขข้อความ", color = Color.Yellow, fontSize = 20.sp)
+
+            Text(
+                "แก้ไขข้อความ",
+                color = Color.Yellow,
+                fontSize = 20.sp
+            )
         }
 
         OutlinedTextField(
             value = text,
-            onValueChange = { text = it },
-            label = { Text("ข้อความ LED") },
+            onValueChange = {
+                text = it
+            },
+            label = {
+                Text("ข้อความ LED")
+            },
             modifier = Modifier.fillMaxWidth()
         )
 
-        Text("${text.length} ตัวอักษร", color = Color.Gray)
+        Text(
+            "${text.length} ตัวอักษร",
+            color = Color.Gray
+        )
 
         Spacer(Modifier.height(16.dp))
-        Text("เลือกสี", color = Color.White)
+
+        Text(
+            "เลือกสี",
+            color = Color.White
+        )
 
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement =
+                Arrangement.SpaceBetween
         ) {
+
             colors.forEach { c ->
+
                 Box(
-                    Modifier.size(34.dp)
-                        .background(Color(c), CircleShape)
-                        .border(
-                            2.dp,
-                            if (color == c) Color.White else Color.Transparent,
+                    Modifier
+                        .size(34.dp)
+                        .background(
+                            Color(c),
                             CircleShape
                         )
-                        .clickable { color = c }
+                        .border(
+                            2.dp,
+                            if (color == c)
+                                Color.White
+                            else Color.Transparent,
+                            CircleShape
+                        )
+                        .clickable {
+                            color = c
+                        }
                 )
             }
         }
 
         Spacer(Modifier.height(18.dp))
-        Text("ทิศทาง", color = Color.White)
 
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            listOf("ซ้าย", "นิ่ง", "ขวา").forEachIndexed { i, label ->
+        Text(
+            "ทิศทาง",
+            color = Color.White
+        )
+
+        Row(
+            horizontalArrangement =
+                Arrangement.spacedBy(5.dp)
+        ) {
+
+            listOf(
+                "ซ้าย",
+                "นิ่ง",
+                "ขวา"
+            ).forEachIndexed { i, label ->
+
                 Button(
-                    onClick = { direction = if (i == 0) 1 else if (i == 1) 0 else 2 },
+                    onClick = {
+                        direction =
+                            if (i == 0) 1
+                            else if (i == 1) 0
+                            else 2
+                    },
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (
-                            direction == listOf(1, 0, 2)[i]
-                        ) Color(0xFF795500) else Color.DarkGray
+                        containerColor =
+                            if (
+                                direction ==
+                                listOf(1, 0, 2)[i]
+                            ) {
+                                Color(0xFF795500)
+                            } else {
+                                Color.DarkGray
+                            }
                     )
                 ) {
                     Text(label)
@@ -788,29 +1111,45 @@ private fun TextScreen(
 
         Spacer(Modifier.height(18.dp))
 
-        Text("ความเร็ว ${speed.toInt()}%", color = Color.White)
+        Text(
+            "ความเร็ว ${speed.toInt()}%",
+            color = Color.White
+        )
+
         Slider(
             value = speed,
-            onValueChange = { speed = it },
+            onValueChange = {
+                speed = it
+            },
             valueRange = 10f..100f
         )
 
         Button(
-            onClick = { onSend(text, color, direction, speed.toInt()) },
+            onClick = {
+                onSend(
+                    text,
+                    color,
+                    direction,
+                    speed.toInt()
+                )
+            },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(Icons.Default.Send, null)
-            Spacer(Modifier.width(8.dp))
             Text("ส่งข้อความไปยัง LED")
         }
     }
 }
+
+// ========================================
+// GALLERY SCREEN
+// ========================================
 
 @Composable
 private fun GalleryScreenNew(
     onBack: () -> Unit,
     onSend: (String, Int) -> Unit
 ) {
+
     val presets = listOf(
         "WELCOME" to android.graphics.Color.YELLOW,
         "HELLO" to android.graphics.Color.CYAN,
@@ -822,35 +1161,64 @@ private fun GalleryScreenNew(
         "SALE" to android.graphics.Color.RED
     )
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, null, tint = Color.Yellow)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(16.dp)
+    ) {
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+
+            TextButton(onClick = onBack) {
+                Text(
+                    "← กลับ",
+                    color = Color.Yellow
+                )
             }
-            Text("แกลเลอรี่", color = Color.Yellow, fontSize = 20.sp)
+
+            Text(
+                "แกลเลอรี่",
+                color = Color.Yellow,
+                fontSize = 20.sp
+            )
         }
 
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement =
+                Arrangement.spacedBy(10.dp),
+            verticalArrangement =
+                Arrangement.spacedBy(10.dp)
         ) {
-            items(presets) { preset ->
+
+            items(presets.size) { index ->
+
+                val preset = presets[index]
+
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(90.dp)
                         .clickable {
-                            onSend(preset.first, preset.second)
+                            onSend(
+                                preset.first,
+                                preset.second
+                            )
                         },
                     colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFF25252B)
+                        containerColor =
+                            Color(0xFF25252B)
                     )
                 ) {
+
                     Box(
                         Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                        contentAlignment =
+                            Alignment.Center
                     ) {
+
                         Text(
                             preset.first,
                             color = Color(preset.second),
@@ -863,6 +1231,10 @@ private fun GalleryScreenNew(
     }
 }
 
+// ========================================
+// REMOTE SCREEN
+// ========================================
+
 @Composable
 private fun RemoteScreenNew(
     onBack: () -> Unit,
@@ -870,25 +1242,44 @@ private fun RemoteScreenNew(
     onClear: () -> Unit,
     onSend: (String, Int) -> Unit
 ) {
+
     Column(
-        Modifier.fillMaxSize().padding(16.dp)
+        Modifier
+            .fillMaxSize()
+            .padding(16.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, null, tint = Color.Yellow)
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+
+            TextButton(onClick = onBack) {
+                Text(
+                    "← กลับ",
+                    color = Color.Yellow
+                )
             }
-            Text("รีโมทควบคุม", color = Color.Yellow, fontSize = 20.sp)
+
+            Text(
+                "รีโมทควบคุม",
+                color = Color.Yellow,
+                fontSize = 20.sp
+            )
         }
 
         Button(
-            onClick = { onPower(true) },
+            onClick = {
+                onPower(true)
+            },
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("เปิดหน้าจอ")
         }
 
         Button(
-            onClick = { onPower(false) },
+            onClick = {
+                onPower(false)
+            },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(
                 containerColor = Color(0xFFB71C1C)
@@ -908,7 +1299,11 @@ private fun RemoteScreenNew(
         }
 
         Spacer(Modifier.height(20.dp))
-        Text("ข้อความด่วน", color = Color.White)
+
+        Text(
+            "ข้อความด่วน",
+            color = Color.White
+        )
 
         listOf(
             "STOP" to android.graphics.Color.RED,
@@ -916,11 +1311,20 @@ private fun RemoteScreenNew(
             "THANK YOU" to android.graphics.Color.GREEN,
             "WELCOME" to android.graphics.Color.CYAN
         ).forEach { item ->
+
             OutlinedButton(
-                onClick = { onSend(item.first, item.second) },
+                onClick = {
+                    onSend(
+                        item.first,
+                        item.second
+                    )
+                },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(item.first, color = Color(item.second))
+                Text(
+                    item.first,
+                    color = Color(item.second)
+                )
             }
         }
     }

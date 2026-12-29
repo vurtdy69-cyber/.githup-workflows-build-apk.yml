@@ -1,4 +1,3 @@
-
 package th.ledstudio
 
 import android.Manifest
@@ -25,9 +24,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,30 +37,43 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.nio.charset.Charset
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
 
     private var bluetoothAdapter: BluetoothAdapter? = null
     private var bluetoothGatt: BluetoothGatt? = null
-    private var targetCharacteristic: BluetoothGattCharacteristic? = null
+    private var writeCharacteristic: BluetoothGattCharacteristic? = null
+
+    // สถานะ UI ผ่าน Compose State
+    private var connectionStatus by mutableStateOf("กำลังรอเชื่อมต่อ...")
+    private var connectedDeviceName by mutableStateOf("ยังไม่ได้เชื่อมต่อ")
+    private var connectedUuid by mutableStateOf("-")
+    private var isConnected by mutableStateOf(false)
+
+    // กลไกป้องกันชนกันของแพ็กเก็ตบลูทูธ
     private val bleWriteMutex = Mutex()
 
-    private val isConnectedState = mutableStateOf(false)
-    private val connectedDeviceName = mutableStateOf("ยังไม่ได้เชื่อมต่อ")
-    private val targetUuidString = mutableStateOf("รอการเชื่อมต่อ...")
-    private val statusLogState = mutableStateOf("พร้อมเชื่อมต่อ TR2310")
+    // UUID มาตรฐานของชิป iPixel Color / TR2310
+    private val targetServiceUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb")
+    private val targetCharUuid = UUID.fromString("0000fa02-0000-1000-8000-00805f9b34fb")
 
-    private val requestPermissionLauncher = registerForActivityResult(
+    private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         val allGranted = permissions.entries.all { it.value }
         if (allGranted) {
             startBleScan()
         } else {
-            Toast.makeText(this, "กรุณาอนุญาตสิทธิ์บลูทูธเพื่อใช้งาน", Toast.LENGTH_SHORT).show()
+            connectionStatus = "ไม่ได้รับสิทธิ์บลูทูธ/ตำแหน่ง"
+            Toast.makeText(this, "กรุณาให้สิทธิ์การใช้งานบลูทูธเพื่อค้นหาแผงไฟ", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -71,23 +84,26 @@ class MainActivity : ComponentActivity() {
         bluetoothAdapter = bluetoothManager.adapter
 
         setContent {
-            MaterialTheme {
+            MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = Color(0xFF121212)
                 ) {
                     MainScreen(
-                        isConnected = isConnectedState.value,
-                        deviceName = connectedDeviceName.value,
-                        uuidText = targetUuidString.value,
-                        statusLog = statusLogState.value,
-                        onScanAndConnect = { checkPermissionsAndScan() },
-                        onSendText = { text -> sendTextToPanel(text) },
-                        onSendPresetAnimation = { animIndex -> sendAnimationIndex(animIndex) }
+                        connectionStatus = connectionStatus,
+                        connectedDeviceName = connectedDeviceName,
+                        connectedUuid = connectedUuid,
+                        isConnected = isConnected,
+                        onReconnect = { checkPermissionsAndScan() },
+                        onSendText = { text, colorIndex ->
+                            sendTextToLedPanel(text, colorIndex)
+                        }
                     )
                 }
             }
         }
+
+        checkPermissionsAndScan()
     }
 
     private fun checkPermissionsAndScan() {
@@ -99,282 +115,395 @@ class MainActivity : ComponentActivity() {
             permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
-        val allGranted = permissions.all {
-            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        val needed = permissions.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
 
-        if (allGranted) {
+        if (needed.isEmpty()) {
             startBleScan()
         } else {
-            requestPermissionLauncher.launch(permissions.toTypedArray())
+            permissionLauncher.launch(needed.toTypedArray())
         }
     }
 
     @SuppressLint("MissingPermission")
     private fun startBleScan() {
-        val scanner = bluetoothAdapter?.bluetoothLeScanner
-        if (scanner == null) {
-            statusLogState.value = "กรุณาเปิดบลูทูธบนโทรศัพท์"
+        if (bluetoothAdapter == null || !bluetoothAdapter!!.isEnabled) {
+            connectionStatus = "กรุณาเปิดบลูทูธบนอุปกรณ์ของคุณ"
             return
         }
 
-        statusLogState.value = "กำลังค้นหาบอร์ด TR2310..."
+        connectionStatus = "กำลังค้นหาแผงไฟ LED (LED_BLE)..."
+        val scanner = bluetoothAdapter!!.bluetoothLeScanner
+        if (scanner == null) {
+            connectionStatus = "ไม่สามารถเริ่มต้นระบบสแกน BLE ได้"
+            return
+        }
 
-        val scanCallback = object : ScanCallback() {
+        scanner.startScan(object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult?) {
-                val device = result?.device ?: return
-                val name = device.name ?: "Unknown"
-
-                if (name.contains("LED", ignoreCase = true) || 
-                    name.contains("TR2310", ignoreCase = true) ||
-                    name.contains("Pixel", ignoreCase = true) ||
-                    name.contains("Color", ignoreCase = true)
-                ) {
-                    scanner.stopScan(this)
-                    statusLogState.value = "พบบอร์ด: $name กำลังเชื่อมต่อ..."
-                    connectToDevice(device)
+                result?.device?.let { device ->
+                    val name = device.name ?: ""
+                    if (name.contains("LED", ignoreCase = true) || name.contains("BLE", ignoreCase = true)) {
+                        scanner.stopScan(this)
+                        connectToDevice(device)
+                    }
                 }
             }
 
             override fun onScanFailed(errorCode: Int) {
-                statusLogState.value = "ค้นหาล้มเหลว (Code: $errorCode)"
+                connectionStatus = "สแกนล้มเหลว (Code: $errorCode)"
             }
-        }
-
-        scanner.startScan(scanCallback)
+        })
     }
 
     @SuppressLint("MissingPermission")
     private fun connectToDevice(device: BluetoothDevice) {
+        connectionStatus = "กำลังเชื่อมต่อ: ${device.name ?: device.address}..."
+        connectedDeviceName = device.name ?: device.address
+
+        bluetoothGatt?.close()
         bluetoothGatt = device.connectGatt(this, false, object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt?, status: Int, newState: Int) {
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    isConnectedState.value = true
-                    connectedDeviceName.value = device.name ?: "TR2310 Board"
-                    statusLogState.value = "เชื่อมต่อสำเร็จ! กำลังค้นหาช่องทางส่งข้อมูล..."
-                    gatt?.requestMtu(512)
+                    isConnected = true
+                    connectionStatus = "เชื่อมต่อสำเร็จแล้ว กำลังจับคู่ช่องสัญญาณ..."
+                    
+                    // แก้ปัญหา Code: 2 ด้วยการหน่วงเวลา 500ms ก่อนเรียก discoverServices
+                    CoroutineScope(Dispatchers.IO).launch {
+                        delay(500)
+                        gatt?.discoverServices()
+                    }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    isConnectedState.value = false
-                    connectedDeviceName.value = "หลุดการเชื่อมต่อ"
-                    statusLogState.value = "การเชื่อมต่อขาดหาย"
+                    isConnected = false
+                    writeCharacteristic = null
+                    connectionStatus = "ตัดการเชื่อมต่อแล้ว"
+                    connectedUuid = "-"
                 }
-            }
-
-            override fun onMtuChanged(gatt: BluetoothGatt?, mtu: Int, status: Int) {
-                gatt?.discoverServices()
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt?, status: Int) {
                 if (status == BluetoothGatt.GATT_SUCCESS && gatt != null) {
+                    var foundChar: BluetoothGattCharacteristic? = null
+
                     for (service in gatt.services) {
                         for (characteristic in service.characteristics) {
                             val props = characteristic.properties
-                            if ((props and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) ||
-                                (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
-                            ) {
-                                targetCharacteristic = characteristic
-                                targetUuidString.value = characteristic.uuid.toString()
-                                statusLogState.value = "พร้อมส่งข้อมูลไปยังแผง LED"
-                                return
+                            val canWrite = (props and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) ||
+                                           (props and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0)
+                            if (canWrite) {
+                                if (characteristic.uuid == targetCharUuid || service.uuid == targetServiceUuid) {
+                                    foundChar = characteristic
+                                    break
+                                }
+                                if (foundChar == null) {
+                                    foundChar = characteristic
+                                }
                             }
                         }
+                        if (foundChar?.uuid == targetCharUuid) break
                     }
+
+                    if (foundChar != null) {
+                        writeCharacteristic = foundChar
+                        connectedUuid = foundChar.uuid.toString()
+                        connectionStatus = "พร้อมส่งข้อความและคำสั่ง (พร้อมใช้งาน)"
+                        
+                        // ขอปรับ MTU เป็น 512 เพื่อความเร็วในการส่งข้อมูล
+                        gatt.requestMtu(512)
+                    } else {
+                        connectionStatus = "เชื่อมต่อสำเร็จ แต่ไม่พบช่องสัญญาณเขียนข้อมูล"
+                    }
+                } else {
+                    connectionStatus = "ค้นหาล้มเหลว (Code: $status)"
                 }
             }
         })
     }
 
-    private fun sendTextToPanel(text: String) {
-        val gatt = bluetoothGatt ?: return
-        val char = targetCharacteristic ?: return
-
-        CoroutineScope(Dispatchers.IO).launch {
-            bleWriteMutex.withLock {
-                val textBytes = text.toByteArray(Charsets.UTF_8)
-                val header = byteArrayOf(
-                    0xAA.toByte(), 0x55.toByte(),
-                    0x01.toByte(),
-                    textBytes.size.toByte()
-                )
-                val packet = header + textBytes
-                writeChunkedData(gatt, char, packet)
-                statusLogState.value = "ส่งข้อความ: '$text' เรียบร้อย"
-            }
+    // ระบบประกอบ Packet และส่งไปยังบอร์ด TR2310
+    private fun sendTextToLedPanel(text: String, colorIndex: Int) {
+        val gatt = bluetoothGatt
+        val ch = writeCharacteristic
+        if (gatt == null || ch == null) {
+            Toast.makeText(this, "ยังไม่ได้เชื่อมต่อแผงไฟ หรือช่องสัญญาณไม่พร้อม", Toast.LENGTH_SHORT).show()
+            return
         }
-    }
-
-    private fun sendAnimationIndex(index: Int) {
-        val gatt = bluetoothGatt ?: return
-        val char = targetCharacteristic ?: return
 
         CoroutineScope(Dispatchers.IO).launch {
-            bleWriteMutex.withLock {
-                val packet = byteArrayOf(
-                    0xAA.toByte(), 0x55.toByte(),
-                    0x02.toByte(),
-                    index.toByte(),
-                    0x00.toByte()
-                )
-                writeChunkedData(gatt, char, packet)
-                statusLogState.value = "ส่งแอนิเมชันลำดับที่: $index สำเร็จ"
+            val textBytes = text.toByteArray(Charset.forName("GBK"))
+            val payloadLen = textBytes.size + 4
+            val packet = ByteArray(payloadLen + 4)
+
+            // Header ของโปรโตคอล iPixel Color / TR2310
+            packet[0] = 0xAA.toByte()
+            packet[1] = (payloadLen and 0xFF).toByte()
+            packet[2] = 0x01.toByte() // Text Command
+            packet[3] = 0x01.toByte() // Animation: Left Scroll
+            packet[4] = 0x03.toByte() // Speed: Medium
+            packet[5] = (colorIndex and 0xFF).toByte()
+
+            System.arraycopy(textBytes, 0, packet, 6, textBytes.size)
+
+            var checksum = 0
+            for (i in 1 until packet.size - 2) {
+                checksum += packet[i].toInt() and 0xFF
             }
+            packet[packet.size - 2] = (checksum and 0xFF).toByte()
+            packet[packet.size - 1] = 0x55.toByte()
+
+            writeChunkedData(gatt, ch, packet)
         }
     }
 
     @SuppressLint("MissingPermission")
     private suspend fun writeChunkedData(
         gatt: BluetoothGatt,
-        char: BluetoothGattCharacteristic,
+        ch: BluetoothGattCharacteristic,
         data: ByteArray
     ) {
-        val chunkSize = 20
-        var offset = 0
-        while (offset < data.size) {
-            val end = (offset + chunkSize).coerceAtMost(data.size)
-            val chunk = data.copyOfRange(offset, end)
-            char.value = chunk
-            char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            gatt.writeCharacteristic(char)
-            delay(25)
-            offset += chunkSize
+        bleWriteMutex.withLock {
+            val chunkSize = 20
+            var offset = 0
+
+            val hasNoResponse = (ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+            val writeMode = if (hasNoResponse) {
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            } else {
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            }
+
+            while (offset < data.size) {
+                val length = Math.min(chunkSize, data.size - offset)
+                val chunk = ByteArray(length)
+                System.arraycopy(data, offset, chunk, 0, length)
+
+                ch.value = chunk
+                ch.writeType = writeMode
+                gatt.writeCharacteristic(ch)
+
+                offset += length
+                delay(25) // หน่วงเวลาเพื่อป้องกันชิปประมวลผลไม่ทัน
+            }
+
+            CoroutineScope(Dispatchers.Main).launch {
+                Toast.makeText(this@MainActivity, "ส่งข้อมูลไปยังหน้าจอสำเร็จ!", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        try {
-            bluetoothGatt?.close()
-        } catch (_: Exception) {}
+        bluetoothGatt?.close()
+        bluetoothGatt = null
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+// หน้าจอการทำงานหลัก (Jetpack Compose)
 @Composable
 fun MainScreen(
+    connectionStatus: String,
+    connectedDeviceName: String,
+    connectedUuid: String,
     isConnected: Boolean,
-    deviceName: String,
-    uuidText: String,
-    statusLog: String,
-    onScanAndConnect: () -> Unit,
-    onSendText: (String) -> Unit,
-    onSendPresetAnimation: (Int) -> Unit
+    onReconnect: () -> Unit,
+    onSendText: (String, Int) -> Unit
 ) {
-    var inputText by remember { mutableStateOf("HELLO LED") }
-    val categories = listOf("แอนิเมชันรถยนต์", "ป้ายจราจร", "เทศกาล", "สร้างสรรค์")
-    var selectedCategory by remember { mutableStateOf(0) }
+    var textInput by remember { mutableStateOf("HELLO LED") }
+    var selectedColorIndex by remember { mutableStateOf(1) } // 1: แดง, 2: เขียว, 3: น้ำเงิน, 4: เหลือง, 5: ฟ้า, 6: ม่วง, 7: ขาว
+    var selectedCategory by remember { mutableStateOf("ต้อนรับ") }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("LED Studio TR2310 (64x20)", color = Color.White, fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF1E1E1E))
+    val colors = listOf(
+        Pair("แดง", Color.Red),
+        Pair("เขียว", Color.Green),
+        Pair("น้ำเงิน", Color.Blue),
+        Pair("เหลือง", Color.Yellow),
+        Pair("ฟ้า", Color.Cyan),
+        Pair("ม่วง", Color.Magenta),
+        Pair("ขาว", Color.White)
+    )
+
+    val sampleMessages = mapOf(
+        "ต้อนรับ" to listOf("WELCOME", "HELLO LED", "VIP GUEST", "OPEN NOW", "THANK YOU"),
+        "ยานยนต์" to listOf("HONDA RACING", "TOYOTA GAZOO", "YAMAHA REV", "KAWASAKI NINJA", "TURBO BOOST"),
+        "จราจร" to listOf("SLOW DOWN", "STOP HERE", "KEEP DISTANCE", "CAUTION", "PLEASE PASS"),
+        "เทศกาล" to listOf("HAPPY NEW YEAR", "MERRY X MAS", "PARTY NIGHT", "BIG SALE", "COUNTDOWN")
+    )
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // หัวข้อแอป
+        item {
+            Text(
+                text = "LED Studio TR2310 (64x20)",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
             )
         }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            // การ์ดแสดงสถานะบลูทูธ
+
+        // การ์ดสถานะบลูทูธ
+        item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF222222)),
-                shape = RoundedCornerShape(12.dp)
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "สถานะ: ",
+                            color = Color.Gray,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = connectedDeviceName,
+                            color = if (isConnected) Color.Green else Color.Red,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "UUID: $connectedUuid",
+                        color = Color.LightGray,
+                        fontSize = 12.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = connectionStatus,
+                        color = Color.Cyan,
+                        fontSize = 13.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = onReconnect,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1976D2))
+                    ) {
+                        Text("ค้นหาและเชื่อมต่อใหม่", color = Color.White)
+                    }
+                }
+            }
+        }
+
+        // กล่องส่งข้อความ
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "สถานะ: $deviceName",
-                        color = if (isConnected) Color.Green else Color.Yellow,
-                        fontWeight = FontWeight.Bold
+                        text = "ส่งข้อความขึ้นหน้าจอ LED",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(text = "UUID: $uuidText", color = Color.Gray, fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(text = statusLog, color = Color.Cyan, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = onScanAndConnect,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D47A1))
-                    ) {
-                        Text(if (isConnected) "เชื่อมต่อใหม่" else "ค้นหาและเชื่อมต่อบลูทูธ", color = Color.White)
-                    }
-                }
-            }
 
-            // การ์ดส่งข้อความ
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF222222)),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("ส่งข้อความขึ้นหน้าจอ LED", color = Color.White, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
+                        value = textInput,
+                        onValueChange = { textInput = it },
                         modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("พิมพ์ข้อความภาษาอังกฤษ...") },
                         singleLine = true
                     )
+
                     Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = { onSendText(inputText) },
+                    Text(text = "เลือกสีตัวอักษร:", color = Color.LightGray, fontSize = 14.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        colors.forEachIndexed { index, pair ->
+                            val colorCode = index + 1
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(pair.second, CircleShape)
+                                    .border(
+                                        width = if (selectedColorIndex == colorCode) 3.dp else 1.dp,
+                                        color = if (selectedColorIndex == colorCode) Color.White else Color.Transparent,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { selectedColorIndex = colorCode }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = { onSendText(textInput, selectedColorIndex) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853))
                     ) {
-                        Text("ส่งข้อความ (ตัวอักษรวิ่ง)", color = Color.White)
+                        Text("ส่งข้อความ (ตัวอักษรวิ่ง)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }
+        }
 
-            // เมนูเลือกหมวดหมู่พรีเซ็ต
-            Text("คลังแอนิเมชันและโลโก้ (120 พรีเซ็ต)", color = Color.White, fontWeight = FontWeight.Bold)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // คลังข้อความด่วน (Presets)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                categories.forEachIndexed { index, title ->
-                    Button(
-                        onClick = { selectedCategory = index },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (selectedCategory == index) Color(0xFF0288D1) else Color(0xFF333333)
-                        )
-                    ) {
-                        Text(title, color = Color.White)
-                    }
-                }
-            }
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "คลังข้อความตัวอย่างด่วน (คลิกเพื่อส่งทันที)",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
 
-            // แสดงรายการปุ่มพรีเซ็ต แถวละ 3 ปุ่ม
-            val presets = (1..30).map { it + (selectedCategory * 30) }
-            val chunkedPresets = presets.chunked(3)
-            for (rowItems in chunkedPresets) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    for (itemIndex in rowItems) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .background(Color(0xFF2A2A2A), RoundedCornerShape(8.dp))
-                                .border(1.dp, Color(0xFF444444), RoundedCornerShape(8.dp))
-                                .clickable { onSendPresetAnimation(itemIndex) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("แบบที่ $itemIndex", color = Color.White, fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // ปุ่มสลับหมวดหมู่
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        sampleMessages.keys.forEach { category ->
+                            FilterChip(
+                                selected = selectedCategory == category,
+                                onClick = { selectedCategory = category },
+                                label = { Text(category) }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // ปุ่มข้อความตัวอย่างในหมวดที่เลือก
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        sampleMessages[selectedCategory]?.forEach { sampleText ->
+                            OutlinedButton(
+                                onClick = {
+                                    textInput = sampleText
+                                    onSendText(sampleText, selectedColorIndex)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(sampleText, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
             }
-        } 
+        }
     }
 }
+

@@ -1,4 +1,3 @@
-
 package th.ledstudio
 
 import android.Manifest
@@ -926,4 +925,3 @@ private fun RemoteScreenNew(
         }
     }
 }
-
